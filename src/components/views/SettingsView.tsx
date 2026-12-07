@@ -19,7 +19,7 @@ import {
   Gauge,
 } from "lucide-react";
 import type { AppTheme, ThemeOption, View } from "@/types/music";
-import { SMART_QUEUE_MODES, type SmartQueueModeId } from "@/lib/time/smart-queue";
+import type { TasteProfile } from "@/lib/time/taste-onboarding";
 import {
   EQ_BAND_META,
   EQ_PRESETS,
@@ -27,7 +27,7 @@ import {
   type StudioEqState,
 } from "@/lib/audio-eq";
 import { openDownloadsFolder } from "@/lib/tauri-audio";
-import { openUpdateDownload } from "@/lib/app-updates";
+import { CURRENT_APP_VERSION, openUpdateDownload } from "@/lib/app-updates";
 import type { AppUpdatesState } from "@/components/time/use-app-updates";
 
 function GithubIcon({ size = 20, className = "" }: { size?: number; className?: string }) {
@@ -107,10 +107,8 @@ interface SettingsViewProps {
   onNavigate: (view: View) => void;
   crossfadeSeconds: number;
   onSetCrossfadeSeconds: (seconds: number) => void;
-  autoQueueEnabled: boolean;
-  onToggleAutoQueue: (enabled: boolean) => void;
-  smartQueueMode: SmartQueueModeId;
-  onSelectSmartQueueMode: (mode: SmartQueueModeId) => void;
+  tasteProfile: TasteProfile;
+  onOpenTasteEditor: () => void;
   eqState: StudioEqState;
   onSetEqEnabled: (enabled: boolean) => void;
   onSetEqBandGain: (bandIndex: number, gainDb: number) => void;
@@ -126,10 +124,8 @@ export function SettingsView({
   onNavigate,
   crossfadeSeconds,
   onSetCrossfadeSeconds,
-  autoQueueEnabled,
-  onToggleAutoQueue,
-  smartQueueMode,
-  onSelectSmartQueueMode,
+  tasteProfile,
+  onOpenTasteEditor,
   eqState,
   onSetEqEnabled,
   onSetEqBandGain,
@@ -255,33 +251,22 @@ export function SettingsView({
           <div className="update-settings-copy">
             <strong>
               <InfinityIcon size={14} style={{ display: "inline", verticalAlign: "-2px", marginRight: 6 }} />
-              Endless Auto-Queue &amp; Smart Radio
+              Music Taste &amp; Endless Auto-Queue
             </strong>
-            <span>Automatically refill your queue with genre &amp; vibe-matched songs whenever fewer than 5 tracks remain.</span>
+            <span>
+              Auto-Queue stays on automatically to keep similar songs playing.{" "}
+              {tasteProfile.genres.length > 0 || tasteProfile.artists.length > 0
+                ? `Tuned to ${tasteProfile.genres.slice(0, 3).join(", ")}${tasteProfile.artists.length ? ` · ${tasteProfile.artists.slice(0, 3).join(", ")}` : ""}.`
+                : "Personalize your favorite genres and artists for tailored recommendations."}
+            </span>
           </div>
           <button
             type="button"
-            className={`settings-toggle ${autoQueueEnabled ? "active" : ""}`}
-            onClick={() => onToggleAutoQueue(!autoQueueEnabled)}
-            aria-pressed={autoQueueEnabled}
-            aria-label="Enable endless Auto-Queue"
+            className="primary-button"
+            onClick={onOpenTasteEditor}
           >
-            <span />
+            <Sparkles size={14} /> Edit Music Taste
           </button>
-        </div>
-
-        <div className="smart-queue-settings-modes" role="group" aria-label="Default Smart Queue Vibe">
-          {SMART_QUEUE_MODES.map((mode) => (
-            <button
-              key={mode.id}
-              type="button"
-              className={`queue-vibe-chip ${smartQueueMode === mode.id ? "active" : ""}`}
-              onClick={() => onSelectSmartQueueMode(mode.id)}
-              title={mode.description}
-            >
-              {mode.label}
-            </button>
-          ))}
         </div>
       </section>
 
@@ -462,15 +447,15 @@ export function SettingsView({
             <div className="github-meta">
               <div className="repo-title-row">
                 <h3>Esca-Byte / Rewind-Music</h3>
-                <span className="github-version-pill">v1.2.3</span>
+                <span className="github-version-pill">v{CURRENT_APP_VERSION}</span>
                 <span className="github-tauri-pill">Tauri v2 Native</span>
               </div>
               <p>
-                 Desktop music player streaming official YouTube music with high-fidelity sound, custom playlists, and native offline downloads.
+                Desktop music player powered by a zero-subprocess Rust InnerTube &amp; 320kbps AAC multi-provider engine, evolving smart radio, and native offline downloads.
               </p>
               <div className="repo-badges-deck">
-               <span><ShieldCheck size={13} /> Official Music Tracks</span>
-                <span><Zap size={13} /> Fast Rust Native Backend</span>
+                <span><ShieldCheck size={13} /> Direct InnerTube &amp; 320kbps AAC</span>
+                <span><Zap size={13} /> Zero-Subprocess Rust Engine</span>
                 <span><Palette size={13} /> {APP_THEMES.length} Curated Themes</span>
               </div>
             </div>
@@ -549,11 +534,11 @@ export function SettingsView({
               <Keyboard size={20} />
             </div>
             <div className="suggestion-body">
-                <strong>Keyboard & Media Controls</strong>
-                <p>
-                  Use Space to play or pause, and use your operating system&apos;s media keys when supported by the OS and WebView. Availability varies by environment.
-                </p>
-                <div className="keyboard-shortcuts-list">
+              <strong>Keyboard & Media Controls</strong>
+              <p>
+                Use Space to play or pause, and use your operating system&apos;s media keys when supported by the OS and WebView. Availability varies by environment.
+              </p>
+              <div className="keyboard-shortcuts-list">
                 <div>
                   <kbd>Space</kbd>
                   <span>Play or pause current playback</span>

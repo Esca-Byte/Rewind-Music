@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { Artwork, getTrackCoverUrl } from "@/components/time/album-object";
 import { clock, type TimeTrack } from "@/lib/time/types";
+import { trackIdentityKey } from "@/components/time/use-time-player";
 import type { Playlist } from "@/lib/time/playlists";
 import type { View } from "@/types/music";
 
@@ -65,13 +66,16 @@ export function HomeRightRail({
   onPlayPlaylist,
 }: HomeRightRailProps) {
   const artists = useMemo(() => {
+    const channelNoise = /^(hybe labels|t-series|sony music|zee music|saregama|tips official|yrf|vevo|youtube artist|various artists|smtown|jyp entertainment|yg entertainment|starship|1thek)$/i;
     const grouped = new Map<string, { name: string; count: number; track: TimeTrack }>();
     allTracks.forEach((track) => {
-      const existing = grouped.get(track.artist);
+      const cleaned = track.artist.replace(/\s*-\s*Topic$/i, "").trim();
+      if (!cleaned || channelNoise.test(cleaned)) return;
+      const existing = grouped.get(cleaned);
       if (existing) {
         existing.count += 1;
       } else {
-        grouped.set(track.artist, { name: track.artist, count: 1, track });
+        grouped.set(cleaned, { name: cleaned, count: 1, track });
       }
     });
     return Array.from(grouped.values())
@@ -180,8 +184,11 @@ export function HomeRightRail({
               </div>
               {upcomingTracks.length > 0 ? (
                 upcomingTracks.map((track, idx) => {
-                  const key = track.videoId || track.id;
-                  const isAuto = autoQueuedIds.has(key);
+                  const key = trackIdentityKey(track);
+                  const isAuto =
+                    autoQueuedIds.has(key) ||
+                    autoQueuedIds.has(track.videoId) ||
+                    autoQueuedIds.has(track.id);
                   return (
                     <button
                       key={`${track.id}-${idx}`}
@@ -202,7 +209,7 @@ export function HomeRightRail({
               ) : (
                 <button type="button" className="home-rail-upnext-strip" onClick={onOpenQueue}>
                   <ListMusic size={13} />
-                  <span>{autoQueueEnabled ? "Auto-Queue ready — open to pick a vibe" : "Open Play Queue"}</span>
+                  <span>{autoQueueEnabled ? "Building evolving mix…" : "Open Play Queue"}</span>
                 </button>
               )}
             </div>

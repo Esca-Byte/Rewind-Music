@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import { ArrowUpRight, Clock3, Search, Users, X } from "lucide-react";
-import { TrackRow } from "@/components/track/TrackRow";
+import { TrackRow, type TrackDownloadStatus } from "@/components/track/TrackRow";
 import { primaryArtistName } from "@/lib/time/smart-queue";
 import type { TimeTrack } from "@/lib/time/types";
 
@@ -18,6 +18,7 @@ interface SearchViewProps {
   currentTrackVideoId?: string;
   isPlaying: boolean;
   isSaved: (track: TimeTrack) => boolean;
+  getDownloadStatus?: (track: TimeTrack) => TrackDownloadStatus;
   onSetQuery: (q: string) => void;
   onRunSearch: (q: string) => void;
   onRemoveRecentSearch: (q: string) => void;
@@ -43,6 +44,7 @@ export function SearchView({
   currentTrackVideoId,
   isPlaying,
   isSaved,
+  getDownloadStatus,
   onSetQuery,
   onRunSearch,
   onRemoveRecentSearch,
@@ -216,10 +218,11 @@ export function SearchView({
                     key={`${track.id}-${index}`}
                     track={track}
                     index={index}
-                    list={results}
+                    list={[track]}
                     isPlayingCurrent={currentTrackVideoId === track.videoId}
                     isPlaying={isPlaying}
                     isSaved={isSaved(track)}
+                    downloadStatus={getDownloadStatus?.(track)}
                     onChoose={onChooseTrack}
                     onPlayNext={onPlayNext}
                     onAddToQueue={onAddToQueue}

@@ -1,13 +1,14 @@
 "use client";
 
 import React from "react";
-import { BarChart3, Clock3, Copy, Flame, Headphones, Music2 } from "lucide-react";
+import { BarChart3, ChevronRight, Clock3, Copy, Flame, Headphones, Music2 } from "lucide-react";
 import type { TimeTrack } from "@/lib/time/types";
 import type { ListeningStatsSnapshot } from "@/components/time/use-listening-stats";
 
 interface StatsViewProps {
   stats: ListeningStatsSnapshot;
   tracks: TimeTrack[];
+  onOpenArtist?: (artist: string) => void;
 }
 
 function rankedEntries(values: Record<string, number>) {
@@ -18,7 +19,7 @@ function normalize(value: string) {
   return value.toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 }
 
-export function StatsView({ stats, tracks }: StatsViewProps) {
+export function StatsView({ stats, tracks, onOpenArtist }: StatsViewProps) {
   const duplicateGroups = Array.from(
     tracks.reduce((groups, track) => {
       const key = `${normalize(track.title)}::${normalize(track.artist)}`;
@@ -71,9 +72,29 @@ export function StatsView({ stats, tracks }: StatsViewProps) {
       <div className="stats-columns">
         <section className="stats-card">
           <h2><Music2 size={16} /> Top artists</h2>
-          {rankedEntries(stats.artists).map(([name, count], index) => (
-            <div className="stats-rank-row" key={name}><b>{String(index + 1).padStart(2, "0")}</b><span>{name}</span><small>{count} plays</small></div>
-          ))}
+          {rankedEntries(stats.artists).map(([name, count], index) =>
+            onOpenArtist ? (
+              <button
+                type="button"
+                className="stats-rank-row is-clickable"
+                key={name}
+                onClick={() => onOpenArtist(name)}
+                title={`Open ${name} Artist Hub`}
+              >
+                <b>{String(index + 1).padStart(2, "0")}</b>
+                <span>{name}</span>
+                <small>
+                  {count} play{count === 1 ? "" : "s"} <ChevronRight size={12} />
+                </small>
+              </button>
+            ) : (
+              <div className="stats-rank-row" key={name}>
+                <b>{String(index + 1).padStart(2, "0")}</b>
+                <span>{name}</span>
+                <small>{count} plays</small>
+              </div>
+            )
+          )}
           {!Object.keys(stats.artists).length && <p className="stats-empty">Start listening to build your profile.</p>}
         </section>
         <section className="stats-card">

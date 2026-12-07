@@ -19,7 +19,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { TrackRow } from "@/components/track/TrackRow";
+import { TrackRow, type TrackDownloadStatus } from "@/components/track/TrackRow";
 import { YoutubeIcon } from "@/components/common/YoutubeIcon";
 import { SpotifyIcon } from "@/components/common/SpotifyIcon";
 import type { Playlist } from "@/lib/time/playlists";
@@ -44,6 +44,7 @@ interface PlaylistViewProps {
   currentTrackVideoId?: string;
   isPlaying: boolean;
   isSaved: (track: TimeTrack) => boolean;
+  getDownloadStatus?: (track: TimeTrack) => TrackDownloadStatus;
   batchDownload: BatchDownloadProgress | null;
   onSelectPlaylist: (id: string) => void;
   onOpenNewPlaylistModal: () => void;
@@ -77,6 +78,7 @@ export function PlaylistView({
   currentTrackVideoId,
   isPlaying,
   isSaved,
+  getDownloadStatus,
   batchDownload,
   onSelectPlaylist,
   onOpenNewPlaylistModal,
@@ -439,6 +441,7 @@ export function PlaylistView({
                 isPlayingCurrent={currentTrackVideoId === track.videoId}
                 isPlaying={isPlaying}
                 isSaved={isSaved(track)}
+                downloadStatus={getDownloadStatus?.(track)}
                 onChoose={onChooseTrack}
                 onPlayNext={onPlayNext}
                 onAddToQueue={onAddToQueue}

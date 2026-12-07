@@ -21,10 +21,19 @@ import {
   trackMatchesSmartMode,
   type SmartQueueModeId,
 } from "@/lib/time/smart-queue";
+import {
+  EMPTY_TASTE_PROFILE,
+  fetchTasteRecommendations,
+  readCachedTasteTracks,
+  readTasteProfile,
+  writeTasteProfile,
+  type TasteProfile,
+} from "@/lib/time/taste-onboarding";
 import { getTrackCoverUrl } from "@/components/time/album-object";
 import {
   isTauriEnvironment,
   searchTracks,
+  prefetchAudioStreamUrl,
   getDownloadsPath,
   downloadTrackOffline,
   scanDownloadsFolder,
@@ -67,6 +76,7 @@ import { AddPlaylistDialog } from "@/components/dialogs/AddPlaylistDialog";
 import { AddToPlaylistDialog } from "@/components/dialogs/AddToPlaylistDialog";
 import { TrackDetailsDialog } from "@/components/dialogs/TrackDetailsDialog";
 import { CommandPalette } from "@/components/dialogs/CommandPalette";
+import { TasteOnboardingDialog } from "@/components/dialogs/TasteOnboardingDialog";
 import { ConfirmDialog } from "@/components/common/ConfirmDialog";
 
 // Views
@@ -230,6 +240,11 @@ export function TimeMachine() {
   const [queueOpen, setQueueOpen] = useState(false);
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [tasteProfile, setTasteProfile] = useState<TasteProfile>(EMPTY_TASTE_PROFILE);
+  const [tasteTracks, setTasteTracks] = useState<TimeTrack[]>([]);
+  const [tasteLoading, setTasteLoading] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingEditMode, setOnboardingEditMode] = useState(false);
   const [confirmState, setConfirmState] = useState<{
     title: string;
     description: string;
@@ -484,21 +499,83 @@ export function TimeMachine() {
   }, [activePlaylist.tracks, allTracks, customPlaylists, downloadedSongs, library.favorites, library.history]);
 
   useEffect(() => {
-    const topGenres = Object.entries(listeningStats.stats.genres)
+    const statGenres = Object.entries(listeningStats.stats.genres)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6)
       .map(([name]) => name);
-    const topArtists = Object.entries(listeningStats.stats.artists)
+    const statArtists = Object.entries(listeningStats.stats.artists)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6)
       .map(([name]) => name);
     smartQueueContextRef.current = {
-      pool: recommendationPool,
-      tasteGenres: topGenres,
-      tasteArtists: topArtists,
+      pool: [...tasteTracks, ...recommendationPool],
+      tasteGenres: Array.from(new Set([...tasteProfile.genres, ...statGenres])).slice(0, 8),
+      tasteArtists: Array.from(new Set([...tasteProfile.artists, ...statArtists])).slice(0, 8),
       offlineOnly: offlineMode,
     };
-  }, [recommendationPool, listeningStats.stats.genres, listeningStats.stats.artists, offlineMode]);
+  }, [
+    recommendationPool,
+    tasteTracks,
+    tasteProfile.genres,
+    tasteProfile.artists,
+    listeningStats.stats.genres,
+    listeningStats.stats.artists,
+    offlineMode,
+  ]);
+
+  const hydrateTasteTracks = useCallback(
+    async (profile: TasteProfile, showToast = false) => {
+      if (!profile.genres.length && !profile.artists.length) return;
+      setTasteLoading(true);
+      try {
+        const suggestions = await fetchTasteRecommendations(profile, recommendationPool, 16);
+        setTasteTracks(suggestions);
+        if (showToast && suggestions.length > 0) {
+          notify(`Built your personalized mix (${suggestions.length} tracks)`);
+        }
+      } finally {
+        setTasteLoading(false);
+      }
+    },
+    [notify, recommendationPool]
+  );
+
+  const handleCompleteOnboarding = useCallback(
+    (genres: string[], artists: string[]) => {
+      const nextProfile: TasteProfile = {
+        completed: true,
+        genres,
+        artists,
+        updatedAt: Date.now(),
+      };
+      setTasteProfile(nextProfile);
+      writeTasteProfile(nextProfile);
+      setOnboardingOpen(false);
+      setOnboardingEditMode(false);
+      void hydrateTasteTracks(nextProfile, true);
+    },
+    [hydrateTasteTracks]
+  );
+
+  const handleSkipOrCloseOnboarding = useCallback(() => {
+    if (!onboardingEditMode && !tasteProfile.completed) {
+      const skipped: TasteProfile = {
+        completed: true,
+        genres: tasteProfile.genres,
+        artists: tasteProfile.artists,
+        updatedAt: Date.now(),
+      };
+      setTasteProfile(skipped);
+      writeTasteProfile(skipped);
+    }
+    setOnboardingOpen(false);
+    setOnboardingEditMode(false);
+  }, [onboardingEditMode, tasteProfile]);
+
+  const openTasteEditor = useCallback(() => {
+    setOnboardingEditMode(true);
+    setOnboardingOpen(true);
+  }, []);
 
   const personalizedTracks = useMemo(() => {
     const genreWeights = new Map<string, number>();
@@ -1072,10 +1149,26 @@ export function TimeMachine() {
     };
   }, [player.toggle, player.previous, player.next, player.setMuted, player.muted, player.seek, player.track]);
 
-  const playerChooseRef = useRef(player.choose);
+  const handlePlaySearchedTrack = useCallback((track: TimeTrack) => {
+    const isAlreadyActive =
+      Boolean(player.track) &&
+      ((track.videoId && player.track.videoId === track.videoId) || player.track.id === track.id) &&
+      player.status !== "error";
+
+    if (isAlreadyActive) {
+      void player.toggle();
+      return;
+    }
+
+    // Play ONLY the selected searched song (do not dump leftover search results into the queue)
+    // and automatically build an evolving endless mix around it.
+    player.startSongRadio(track, "auto");
+  }, [player]);
+
+  const playSearchedTrackRef = useRef(handlePlaySearchedTrack);
   useEffect(() => {
-    playerChooseRef.current = player.choose;
-  }, [player.choose]);
+    playSearchedTrackRef.current = handlePlaySearchedTrack;
+  }, [handlePlaySearchedTrack]);
 
   const runSearch = useCallback(
     async (text: string, autoplay = false) => {
@@ -1119,7 +1212,11 @@ export function TimeMachine() {
         setSearchedFor(value);
         setSearching(false);
         saveRecentSearch(value);
-        if (autoplay && songs[0]) playerChooseRef.current(songs[0], songs);
+        // Proactively warm the top 3 search results via fast direct HTTP so clicking plays near-instantly
+        songs.slice(0, 3).forEach((song) => {
+          if (song.videoId) prefetchAudioStreamUrl(song.videoId, song.title, song.artist);
+        });
+        if (autoplay && songs[0]) playSearchedTrackRef.current(songs[0]);
       } catch (error) {
         if (controller.signal.aborted || id !== searchId.current) return;
         setSearching(false);
@@ -1197,6 +1294,21 @@ export function TimeMachine() {
       }
     },
     [notify]
+  );
+
+  const getTrackDownloadStatus = useCallback(
+    (track?: TimeTrack): "idle" | "downloading" | "downloaded" | "error" => {
+      if (!track) return "idle";
+      if (track.filePath) return "downloaded";
+      const found = downloadedSongs.find(
+        (song) =>
+          (track.videoId && song.videoId === track.videoId) ||
+          song.id === track.id
+      );
+      if (!found) return "idle";
+      return found.downloadStatus || "downloaded";
+    },
+    [downloadedSongs]
   );
 
   const triggerDownload = (track: TimeTrack) => {
@@ -1553,6 +1665,22 @@ export function TimeMachine() {
             setRecentSearches(parsedRecent.filter((s): s is string => typeof s === "string").slice(0, 8));
           }
         }
+        const savedTaste = readTasteProfile();
+        setTasteProfile(savedTaste);
+        const cachedTasteSongs = readCachedTasteTracks();
+        if (cachedTasteSongs.length > 0) {
+          setTasteTracks(cachedTasteSongs);
+        }
+        if (!savedTaste.completed) {
+          setOnboardingEditMode(false);
+          setOnboardingOpen(true);
+        } else if (cachedTasteSongs.length === 0 && (savedTaste.genres.length > 0 || savedTaste.artists.length > 0)) {
+          void fetchTasteRecommendations(savedTaste, playlists.flatMap((p) => p.tracks), 16)
+            .then((recs) => {
+              if (recs.length > 0) setTasteTracks(recs);
+            })
+            .catch(() => {});
+        }
       } catch {
         /* empty */
       }
@@ -1601,10 +1729,14 @@ export function TimeMachine() {
   // Desktop-style playback shortcuts. Text fields and dialogs retain normal typing.
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      const input = event.target as HTMLElement;
-      const editing =
-        input.isContentEditable ||
-        ["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(input.tagName);
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName || "";
+      const inputType = tag === "INPUT" ? ((target as HTMLInputElement).type || "text").toLowerCase() : "";
+      const isTextInput =
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        (tag === "INPUT" && !["range", "button", "checkbox", "radio", "submit", "reset"].includes(inputType));
+      const editing = Boolean(target?.isContentEditable || isTextInput);
       const key = event.key.toLowerCase();
       if ((event.metaKey || event.ctrlKey) && key === "k") {
         event.preventDefault();
@@ -1622,23 +1754,34 @@ export function TimeMachine() {
 
       const actions = playerShortcutRef.current;
       if (event.code === "Space" || key === "k") {
+        // Always toggle playback on Space/K — capture phase + stopPropagation prevents
+        // focused TrackRows, cards, sliders, or buttons from double-toggling or re-triggering.
         event.preventDefault();
-        void playerToggleRef.current();
+        event.stopPropagation();
+        if (!event.repeat) {
+          void playerToggleRef.current();
+        }
       } else if (event.key === "ArrowRight" || key === "n") {
+        // Don't hijack ArrowRight when scrubbing a range slider
+        if (event.key === "ArrowRight" && tag === "INPUT" && inputType === "range") return;
         event.preventDefault();
         actions.next();
       } else if (event.key === "ArrowLeft" || key === "p") {
+        if (event.key === "ArrowLeft" && tag === "INPUT" && inputType === "range") return;
         event.preventDefault();
         actions.previous();
       } else if (key === "m") {
+        if (event.repeat) return;
         const nextMuted = !actions.muted;
         actions.setMuted(nextMuted);
         notify(nextMuted ? "Muted" : "Sound on");
       } else if (key === "s") {
+        if (event.repeat) return;
         const nextShuffle = !actions.shuffle;
         actions.setShuffle(nextShuffle);
         notify(nextShuffle ? "Shuffle on" : "Shuffle off");
       } else if (key === "r") {
+        if (event.repeat) return;
         const nextRepeat = actions.cycleRepeatMode();
         notify(
           nextRepeat === "all"
@@ -1648,8 +1791,10 @@ export function TimeMachine() {
             : "Repeat off"
         );
       } else if (key === "q") {
+        if (event.repeat) return;
         setQueueOpen((open) => !open);
       } else if (key === "l") {
+        if (event.repeat) return;
         setLyricsOpen((open) => !open);
       } else if (key === "/" || key === "f") {
         event.preventDefault();
@@ -1657,9 +1802,9 @@ export function TimeMachine() {
         window.requestAnimationFrame(() => searchInput.current?.focus());
       }
     };
-    window.addEventListener("keydown", shortcut);
+    window.addEventListener("keydown", shortcut, { capture: true });
     return () => {
-      window.removeEventListener("keydown", shortcut);
+      window.removeEventListener("keydown", shortcut, { capture: true });
     };
   }, [notify]);
 
@@ -1703,6 +1848,9 @@ export function TimeMachine() {
         query={query}
         setQuery={setQuery}
         activePlaylist={activePlaylist}
+        selectedArtist={selectedArtist}
+        recentSearches={recentSearches}
+        allTracks={allTracks}
         isMaximized={isMaximized}
         isElectron={isElectron}
         totalTracksCount={allTracks.length}
@@ -1714,6 +1862,7 @@ export function TimeMachine() {
         onGoForward={goForward}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         onRunSearch={runSearch}
+        onOpenArtist={openArtist}
         onShuffleAll={shuffleAll}
         onMinimize={handleMinimize}
         onToggleMaximize={handleToggleMaximize}
@@ -1729,6 +1878,7 @@ export function TimeMachine() {
         favoritesCount={library.favorites.length}
         onNavigate={navigate}
         onOpenPlaylist={openPlaylist}
+        onPlayPlaylist={playPlaylist}
         onOpenNewPlaylistModal={() => setNewPlaylistOpen(true)}
       />
 
@@ -1763,11 +1913,18 @@ export function TimeMachine() {
               history={library.history}
               currentTrack={player.status !== "idle" ? player.track : undefined}
               personalizedTracks={personalizedTracks}
+              tasteTracks={tasteTracks}
+              tasteLoading={tasteLoading}
+              tasteGenres={tasteProfile.genres}
+              tasteArtists={tasteProfile.artists}
               currentTrackVideoId={player.track?.videoId}
               isPlaying={playing}
               smartQueueMode={player.smartQueueMode}
               autoQueueEnabled={player.autoQueueEnabled}
               isSaved={isSaved}
+              getDownloadStatus={getTrackDownloadStatus}
+              onPlaySingleWithRadio={handlePlaySearchedTrack}
+              onOpenTasteEditor={openTasteEditor}
               onNavigate={navigate}
               onOpenPlaylist={openPlaylist}
               onPlayPlaylist={playPlaylist}
@@ -1799,6 +1956,7 @@ export function TimeMachine() {
               currentTrackVideoId={player.track?.videoId}
               isPlaying={playing}
               isSaved={isSaved}
+              getDownloadStatus={getTrackDownloadStatus}
               batchDownload={batchDownload}
               onSelectPlaylist={setSelectedPlaylistId}
               onOpenNewPlaylistModal={() => setNewPlaylistOpen(true)}
@@ -1839,11 +1997,12 @@ export function TimeMachine() {
               currentTrackVideoId={player.track?.videoId}
               isPlaying={playing}
               isSaved={isSaved}
+              getDownloadStatus={getTrackDownloadStatus}
               onSetQuery={setQuery}
               onRunSearch={runSearch}
               onRemoveRecentSearch={removeRecentSearch}
               onClearRecentSearches={clearRecentSearches}
-              onChooseTrack={player.choose}
+              onChooseTrack={(track) => handlePlaySearchedTrack(track)}
               onPlayNext={(track) => {
                 player.playNext(track);
                 notify(`Playing "${track.title}" next`);
@@ -1865,8 +2024,13 @@ export function TimeMachine() {
               currentTrackVideoId={player.track?.videoId}
               isPlaying={playing}
               isSaved={isSaved}
+              getDownloadStatus={getTrackDownloadStatus}
               onBack={goBack}
               onOpenArtist={openArtist}
+              onRunSearch={(term) => {
+                setQuery(term);
+                void runSearch(term, false);
+              }}
               onChooseTrack={player.choose}
               onPlayNext={(track) => {
                 player.playNext(track);
@@ -1877,6 +2041,7 @@ export function TimeMachine() {
               onOpenAddToPlaylist={setAddToPlaylistTrack}
               onToggleFavorite={favorite}
               onDownload={triggerDownload}
+              onOpenDetails={setDetails}
             />
           )}
 
@@ -1890,6 +2055,7 @@ export function TimeMachine() {
               currentTrackVideoId={player.track?.videoId}
               isPlaying={playing}
               isSaved={isSaved}
+              getDownloadStatus={getTrackDownloadStatus}
               onSetMemoryDate={setMemoryDate}
               onNavigate={navigate}
               onChooseTrack={player.choose}
@@ -1918,6 +2084,7 @@ export function TimeMachine() {
               currentTrackVideoId={player.track?.videoId}
               isPlaying={playing}
               isSaved={isSaved}
+              getDownloadStatus={getTrackDownloadStatus}
               onSetMemoryDate={setMemoryDate}
               onNavigate={navigate}
               onChooseTrack={player.choose}
@@ -1969,6 +2136,7 @@ export function TimeMachine() {
             <StatsView
               stats={listeningStats.stats}
               tracks={[...allTracks, ...customPlaylists.flatMap((playlist) => playlist.tracks)]}
+              onOpenArtist={openArtist}
             />
           )}
 
@@ -1979,16 +2147,8 @@ export function TimeMachine() {
               onNavigate={navigate}
               crossfadeSeconds={player.crossfadeSeconds}
               onSetCrossfadeSeconds={player.setCrossfadeSeconds}
-              autoQueueEnabled={player.autoQueueEnabled}
-              onToggleAutoQueue={(enabled) => {
-                player.setAutoQueueEnabled(enabled);
-                notify(enabled ? "Auto-Queue enabled" : "Auto-Queue paused");
-              }}
-              smartQueueMode={player.smartQueueMode}
-              onSelectSmartQueueMode={(mode) => {
-                player.setSmartQueueMode(mode, true);
-                notify(`Smart Queue switched to ${getSmartQueueMode(mode).label}`);
-              }}
+              tasteProfile={tasteProfile}
+              onOpenTasteEditor={openTasteEditor}
               eqState={player.eqState}
               onSetEqEnabled={(enabled) => {
                 player.setEqEnabled(enabled);
@@ -2080,6 +2240,7 @@ export function TimeMachine() {
         eqEnabled={player.eqState.enabled}
         playbackSpeed={player.eqState.playbackSpeed}
         isSaved={isSaved(player.track)}
+        downloadStatus={getTrackDownloadStatus(player.track)}
         queueOpen={queueOpen}
         lyricsOpen={lyricsOpen}
         onTogglePlay={() => void player.toggle()}
@@ -2155,13 +2316,11 @@ export function TimeMachine() {
           currentTrack={player.track}
           queue={player.queue}
           autoQueuedIds={player.autoQueuedIds}
-          autoQueueEnabled={player.autoQueueEnabled}
-          smartQueueMode={player.smartQueueMode}
           isRefillingAutoQueue={player.isRefillingAutoQueue}
           onClose={() => setQueueOpen(false)}
           onClearQueue={() => {
-            player.clearQueue(false);
-            notify("Cleared upcoming queue");
+            player.clearQueue(true);
+            notify("Cleared upcoming · Generating fresh queue");
           }}
           onChooseTrack={player.choose}
           onPlayNext={(track) => {
@@ -2177,18 +2336,10 @@ export function TimeMachine() {
             player.reorderQueue(fromIndex, toIndex);
             notify("Queue order updated");
           }}
-          onToggleAutoQueue={(enabled) => {
-            player.setAutoQueueEnabled(enabled);
-            notify(enabled ? "Auto-Queue enabled" : "Auto-Queue paused");
-          }}
-          onSelectSmartQueueMode={(mode) => {
-            player.setSmartQueueMode(mode, true);
-            notify(`Auto-Queue tuned to ${getSmartQueueMode(mode).label}`);
-          }}
           onStartSongRadio={(track) => handleStartSongRadio(track)}
           onRefreshAutoQueue={() => {
             player.refreshAutoQueue();
-            notify(`Refreshing ${getSmartQueueMode(player.smartQueueMode).label} queue…`);
+            notify("Refreshing endless auto-queue…");
           }}
           onSaveQueueAsPlaylist={(title, tracks) => {
             handleCreatePlaylist(title, `Saved Queue · ${tracks.length} tracks`, undefined, tracks);
@@ -2266,6 +2417,16 @@ export function TimeMachine() {
           setQuery(term);
           void runSearch(term, false);
         }}
+      />
+
+      {/* FIRST-TIME TASTE ONBOARDING (Genres -> Artists -> Personalized Mix) */}
+      <TasteOnboardingDialog
+        open={onboardingOpen}
+        isEditMode={onboardingEditMode}
+        initialGenres={tasteProfile.genres}
+        initialArtists={tasteProfile.artists}
+        onComplete={handleCompleteOnboarding}
+        onSkipOrClose={handleSkipOrCloseOnboarding}
       />
 
       {/* STYLED CONFIRMATION DIALOG */}

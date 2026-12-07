@@ -4,10 +4,12 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   AudioLines,
+  Check,
   FolderPlus,
   Heart,
   Info,
   ListPlus,
+  LoaderCircle,
   MoreHorizontal,
   Play,
   Plus,
@@ -19,6 +21,8 @@ import { clock, type TimeTrack } from "@/lib/time/types";
 import { Artwork } from "@/components/time/album-object";
 import { prefetchAudioStreamUrl } from "@/lib/tauri-audio";
 
+export type TrackDownloadStatus = "idle" | "downloading" | "downloaded" | "error";
+
 interface TrackRowProps {
   track: TimeTrack;
   index: number;
@@ -29,6 +33,7 @@ interface TrackRowProps {
   isPlayingCurrent: boolean;
   isPlaying: boolean;
   isSaved: boolean;
+  downloadStatus?: TrackDownloadStatus;
   onChoose: (track: TimeTrack, list: TimeTrack[]) => void;
   onPlayNext: (track: TimeTrack) => void;
   onAddToQueue: (track: TimeTrack) => void;
@@ -51,6 +56,7 @@ export function TrackRow({
   isPlayingCurrent,
   isPlaying,
   isSaved,
+  downloadStatus = "idle",
   onChoose,
   onPlayNext,
   onAddToQueue,
@@ -63,7 +69,9 @@ export function TrackRow({
   onRemoveFromPlaylist,
 }: TrackRowProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [opensUpward, setOpensUpward] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -90,12 +98,28 @@ export function TrackRow({
     };
   }, []);
 
+  const computeMenuPlacement = () => {
+    if (typeof window === "undefined" || !rowRef.current) return false;
+    const rect = rowRef.current.getBoundingClientRect();
+    // Leave room for the 88px bottom PersistentPlayer bar + ~265px context menu height
+    return window.innerHeight - rect.bottom < 330;
+  };
+
+  const openContextMenu = (toggle = false) => {
+    setOpensUpward(computeMenuPlacement());
+    if (toggle) {
+      setMenuOpen((open) => !open);
+    } else {
+      setMenuOpen(true);
+    }
+  };
+
   const handlePointerEnter = () => {
     if (!track.videoId || track.filePath) return;
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = setTimeout(() => {
-      prefetchAudioStreamUrl(track.videoId);
-    }, 350);
+      prefetchAudioStreamUrl(track.videoId, track.title, track.artist);
+    }, 280);
   };
 
   const handlePointerLeave = () => {
@@ -105,8 +129,12 @@ export function TrackRow({
     }
   };
 
+  const effectiveDownloaded = Boolean(track.filePath) || downloadStatus === "downloaded";
+  const isDownloading = downloadStatus === "downloading";
+
   return (
     <div
+      ref={rowRef}
       className={`recording-row ${isPlayingCurrent ? "current" : ""} ${menuOpen ? "has-open-menu" : ""}`}
       key={`${track.id}-${suffix ?? index}`}
       onPointerEnter={handlePointerEnter}
@@ -114,7 +142,7 @@ export function TrackRow({
       onContextMenu={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        setMenuOpen(true);
+        openContextMenu(false);
       }}
     >
       <button
@@ -131,15 +159,28 @@ export function TrackRow({
         )}
       </button>
 
-      <div className="recording-identity" onClick={() => onChoose(track, list)} role="button" tabIndex={0} onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onChoose(track, list);
-        }
-      }}>
+      <div
+        className="recording-identity"
+        onClick={() => onChoose(track, list)}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onChoose(track, list);
+          }
+        }}
+      >
         <Artwork track={track} />
         <span>
-          <strong>{track.title}</strong>
+          <strong>
+            {track.title}
+            {effectiveDownloaded && (
+              <i className="row-offline-pill" title="Saved offline">
+                <Check size={9} strokeWidth={3} />
+              </i>
+            )}
+          </strong>
           {onOpenArtist ? (
             <button
               type="button"
@@ -158,7 +199,9 @@ export function TrackRow({
         </span>
       </div>
 
-      <span className="row-album">{track.album}</span>
+      <span className="row-album">
+        {track.album && !/^[&,•·\-–—/|]+$/.test(track.album.trim()) ? track.album : "Single"}
+      </span>
       <span className="row-year">{track.year ?? "—"}</span>
       <span className="row-length">{clock(track.duration)}</span>
 
@@ -211,18 +254,22 @@ export function TrackRow({
             className={`icon-button ${menuOpen ? "enabled" : ""}`}
             onClick={(e) => {
               e.stopPropagation();
-              setMenuOpen((open) => !open);
+              openContextMenu(true);
             }}
             aria-label={`More actions for ${track.title}`}
             aria-expanded={menuOpen}
             aria-haspopup="menu"
             title="More actions (or right-click row)"
           >
-            <MoreHorizontal size={16} />
+            {isDownloading ? <LoaderCircle size={15} className="spinner" /> : <MoreHorizontal size={16} />}
           </button>
 
           {menuOpen && (
-            <div className="row-context-menu" role="menu" aria-label={`${track.title} actions`}>
+            <div
+              className={`row-context-menu ${opensUpward ? "opens-upward" : ""}`}
+              role="menu"
+              aria-label={`${track.title} actions`}
+            >
               <button
                 type="button"
                 role="menuitem"
@@ -299,13 +346,26 @@ export function TrackRow({
                 <button
                   type="button"
                   role="menuitem"
+                  disabled={isDownloading}
                   onClick={(e) => {
                     e.stopPropagation();
                     onDownload(track);
                     setMenuOpen(false);
                   }}
                 >
-                  <ArrowDownToLine size={14} /> Download Offline
+                  {isDownloading ? (
+                    <>
+                      <LoaderCircle size={14} className="spinner" /> Downloading…
+                    </>
+                  ) : effectiveDownloaded ? (
+                    <>
+                      <Check size={14} /> Saved Offline (Re-download)
+                    </>
+                  ) : (
+                    <>
+                      <ArrowDownToLine size={14} /> Download Offline
+                    </>
+                  )}
                 </button>
               )}
               {isCustomPlaylist && activePlaylistId && onRemoveFromPlaylist && (

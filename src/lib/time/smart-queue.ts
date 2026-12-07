@@ -1,5 +1,11 @@
 import type { TimeTrack } from "./types";
-import { fetchGenreRadioTracks, fetchYouTubeAutomix, isTauriEnvironment } from "@/lib/tauri-audio";
+import {
+  fetchDeezerRelatedArtists,
+  fetchGenreRadioTracks,
+  fetchJioSaavnRecommendations,
+  fetchYouTubeAutomix,
+  isTauriEnvironment,
+} from "@/lib/tauri-audio";
 
 export type RepeatMode = "off" | "all" | "one";
 
@@ -537,12 +543,59 @@ export interface GenerateSmartQueueParams {
   limit?: number;
 }
 
+function filterVerifiedArtistSongs(tracks: readonly TimeTrack[], targetArtist: string): TimeTrack[] {
+  const targetNorm = normalizeToken(targetArtist);
+  if (!targetNorm) return [...tracks];
+  const targetWords = targetNorm.split(" ").filter((w) => w.length >= 3);
+  const verified = tracks.filter((track) => {
+    const candNorm = normalizeToken(track.artist);
+    if (candNorm.includes(targetNorm) || targetNorm.includes(candNorm)) return true;
+    return targetWords.some((word) => candNorm.includes(word));
+  });
+  return verified.length >= 2 ? verified : [...tracks];
+}
+
 /**
- * Echoic-inspired Hybrid Smart Queue & Endless Radio Builder:
- * 1. When online on Desktop, queries YouTube Music InnerTube Automix (RDAMVM) and/or Genre/Artist Song Search.
- * 2. Blends with curated micro-scene peers, evolving recent seeds, and user listening taste.
- * 3. Falls back seamlessly to local library + curated playlists when offline or in browser preview.
- * 4. Applies strict junk filtering, canonical title+artist deduplication, and artist pacing.
+ * Dynamically discovers real peer artists from:
+ * 1. Live Deezer `/artist/{id}/related` graph
+ * 2. Collaborative Song-to-Song radio graph (YouTube RDAMVM + JioSaavn reco)
+ * 3. Curated micro-scene peers
+ */
+function discoverDynamicPeerArtists(
+  seed: TimeTrack,
+  collaborativeRadioSongs: readonly TimeTrack[],
+  deezerRelatedNames: readonly string[],
+  curatedPeers: readonly string[]
+): string[] {
+  const ownNorms = new Set(splitArtistCredits(seed.artist).map(normalizeToken).filter(Boolean));
+  const seen = new Set<string>();
+  const peers: string[] = [];
+
+  const tryAdd = (rawName: string) => {
+    const clean = primaryArtistName(rawName);
+    const norm = normalizeToken(clean);
+    if (!norm || norm.length < 2) return;
+    if (/^(unknown artist|various artists|youtube artist)$/i.test(clean)) return;
+    if (Array.from(ownNorms).some((own) => own === norm || own.includes(norm) || norm.includes(own))) return;
+    if (seen.has(norm)) return;
+    seen.add(norm);
+    peers.push(clean);
+  };
+
+  deezerRelatedNames.slice(0, 4).forEach(tryAdd);
+  collaborativeRadioSongs.slice(0, 12).forEach((song) => tryAdd(song.artist));
+  curatedPeers.forEach(tryAdd);
+
+  return peers.slice(0, 6);
+}
+
+/**
+ * Echoic-inspired 4-Stage Hybrid Smart Queue & Endless Radio Builder:
+ * - Stage 1: Parallel fetch of YouTube Music RDAMVM Automix (primary + evolving secondary seed),
+ *   JioSaavn collaborative song radio (`reco.getreco`), Same/Co-Artist catalogs, and Deezer's live related-artist graph.
+ * - Stage 2: Dynamic peer artist discovery & strict artist-credit verification (`filterVerifiedArtistSongs`).
+ * - Stage 3: Priority ordering ([Song-to-Song Radio + Same-Artist Hit] lead, then [Radio, Peer Hit, Same/Co-Artist, Radio]).
+ * - Stage 4: Deep-session Music Taste expansion (Wave 3+ after 24+ session exclusions) + offline local scoring fallback.
  */
 export async function generateSmartQueueTracks(
   params: GenerateSmartQueueParams
@@ -561,80 +614,160 @@ export async function generateSmartQueueTracks(
   } = params;
 
   const modeMeta = getSmartQueueMode(mode);
-  const primaryArtist = primaryArtistName(seedTrack.artist);
-  const peers = getCuratedScenePeers(seedTrack);
+  const credits = splitArtistCredits(seedTrack.artist);
+  const primaryArtist = credits[0] || primaryArtistName(seedTrack.artist);
+  const coArtist = credits[1] || "";
+  const curatedPeers = getCuratedScenePeers(seedTrack);
   const canUseRemote = !offlineOnly && isTauriEnvironment();
+  const isValidArtist = Boolean(
+    primaryArtist && !/^(unknown artist|various artists|youtube artist)$/i.test(primaryArtist)
+  );
 
-  let remotePrimary: TimeTrack[] = [];
-  let remoteSecondary: TimeTrack[] = [];
+  let songRadioPool: TimeTrack[] = [];
+  let sameArtistPool: TimeTrack[] = [];
+  let peerArtistPool: TimeTrack[] = [];
 
   if (canUseRemote) {
-    const isYtId = Boolean(seedTrack.videoId && seedTrack.videoId.length === 11 && !seedTrack.videoId.startsWith("local-"));
+    const isYtId = Boolean(
+      seedTrack.videoId &&
+      seedTrack.videoId.length === 11 &&
+      !seedTrack.videoId.startsWith("local-") &&
+      !seedTrack.videoId.startsWith("saavn_")
+    );
 
-    if (mode === "auto") {
+    if (mode === "auto" || mode === "similar-artist") {
       const secondarySeed = evolvingSeeds.find(
         (t) =>
           t.videoId &&
           t.videoId.length === 11 &&
+          !t.videoId.startsWith("saavn_") &&
           t.videoId !== seedTrack.videoId &&
           songDeduplicationSignature(t) !== songDeduplicationSignature(seedTrack)
       );
 
-      const tasks: Promise<TimeTrack[]>[] = [
+      // Stage 1: Parallel Graph Fetch (Automix + JioSaavn Reco + Primary/Co-Artist + Deezer Related Graph + Evolving Seed)
+      const [
+        ytAutomixRes,
+        evolvingAutomixRes,
+        saavnRecoRes,
+        primaryCatalogRes,
+        coCatalogRes,
+        deezerRelatedRes,
+      ] = await Promise.allSettled([
         isYtId ? fetchYouTubeAutomix(seedTrack.videoId) : Promise.resolve([]),
-        secondarySeed ? fetchYouTubeAutomix(secondarySeed.videoId) : Promise.resolve([]),
-      ];
+        mode === "auto" && secondarySeed ? fetchYouTubeAutomix(secondarySeed.videoId) : Promise.resolve([]),
+        fetchJioSaavnRecommendations(seedTrack.title, primaryArtist || seedTrack.artist, 12),
+        isValidArtist
+          ? fetchGenreRadioTracks(`${primaryArtist} top songs`, seedTrack.genre || "Artist Radio", 10)
+          : Promise.resolve([]),
+        coArtist
+          ? fetchGenreRadioTracks(`${coArtist} top songs`, seedTrack.genre || "Artist Radio", 6)
+          : Promise.resolve([]),
+        isValidArtist ? fetchDeezerRelatedArtists(primaryArtist) : Promise.resolve([]),
+      ]);
 
-      // Also fetch a peer/artist query if seed isn't a direct YouTube ID or to enrich variety
-      if (!isYtId && primaryArtist) {
-        tasks.push(fetchGenreRadioTracks(`${primaryArtist} top songs`, seedTrack.genre || "Smart Radio", 12));
-      } else if (peers.length > 0) {
-        const randomPeer = peers[Math.floor(Math.random() * peers.length)];
-        tasks.push(fetchGenreRadioTracks(`${randomPeer} songs`, seedTrack.genre || "Smart Radio", 8));
+      const ytAutomix = ytAutomixRes.status === "fulfilled" ? ytAutomixRes.value : [];
+      const evolvingAutomix = evolvingAutomixRes.status === "fulfilled" ? evolvingAutomixRes.value : [];
+      const saavnReco = saavnRecoRes.status === "fulfilled" ? saavnRecoRes.value : [];
+      const primaryRaw = primaryCatalogRes.status === "fulfilled" ? primaryCatalogRes.value : [];
+      const coRaw = coCatalogRes.status === "fulfilled" ? coCatalogRes.value : [];
+      const deezerRelated =
+        deezerRelatedRes.status === "fulfilled" ? deezerRelatedRes.value.map((r) => r.name) : [];
+
+      // Interleave YouTube RDAMVM Automix and JioSaavn Song Radio for collaborative Song-to-Song matches
+      const ytCombined = [...ytAutomix, ...evolvingAutomix];
+      const maxRadioLen = Math.max(ytCombined.length, saavnReco.length);
+      const mergedRadio: TimeTrack[] = [];
+      for (let i = 0; i < maxRadioLen; i += 1) {
+        if (i < ytCombined.length) mergedRadio.push(ytCombined[i]);
+        if (i < saavnReco.length) mergedRadio.push(saavnReco[i]);
+      }
+      songRadioPool = dedupeTracks(mergedRadio, excludeIds, excludeSignatures, seedTrack, mode);
+
+      // Verify artist credits on same-artist and co-artist hits
+      const verifiedPrimary = isValidArtist
+        ? filterVerifiedArtistSongs(primaryRaw, primaryArtist).slice(0, mode === "similar-artist" ? 8 : 5)
+        : [];
+      const verifiedCo = coArtist ? filterVerifiedArtistSongs(coRaw, coArtist).slice(0, 3) : [];
+      sameArtistPool = dedupeTracks(
+        [...verifiedPrimary, ...verifiedCo],
+        excludeIds,
+        excludeSignatures,
+        seedTrack,
+        mode
+      );
+
+      // Stage 2: Dynamic Peer Discovery from Deezer related graph + live collaborative radio
+      const dynamicPeers = discoverDynamicPeerArtists(
+        seedTrack,
+        songRadioPool,
+        deezerRelated,
+        curatedPeers
+      );
+      const peerFetchCount = songRadioPool.length + sameArtistPool.length < 10 ? 3 : 2;
+      if (dynamicPeers.length > 0) {
+        const pickedPeers = dynamicPeers.slice(0, peerFetchCount);
+        const peerSettled = await Promise.allSettled(
+          pickedPeers.map(async (peerName) => {
+            const raw = await fetchGenreRadioTracks(`${peerName} top songs`, seedTrack.genre || "Smart Radio", 6);
+            return filterVerifiedArtistSongs(raw, peerName).slice(0, 4);
+          })
+        );
+        const rawPeers = peerSettled.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
+        peerArtistPool = dedupeTracks(rawPeers, excludeIds, excludeSignatures, seedTrack, mode);
       }
 
-      const settled = await Promise.allSettled(tasks);
-      remotePrimary = settled[0].status === "fulfilled" ? settled[0].value : [];
-      const evolving = settled[1].status === "fulfilled" ? settled[1].value : [];
-      const peerHits = settled[2] && settled[2].status === "fulfilled" ? settled[2].value : [];
-      remoteSecondary = [...evolving, ...peerHits];
-    } else if (mode === "similar-artist") {
-      const peerPick = peers.slice(0, 2);
-      const tasks: Promise<TimeTrack[]>[] = [
-        primaryArtist
-          ? fetchGenreRadioTracks(`${primaryArtist} songs`, "Artist Radio", 14)
-          : Promise.resolve([]),
-        isYtId ? fetchYouTubeAutomix(seedTrack.videoId) : Promise.resolve([]),
-        ...peerPick.map((peer) => fetchGenreRadioTracks(`${peer} songs`, "Artist Radio", 6)),
-      ];
-      const settled = await Promise.allSettled(tasks);
-      remotePrimary = settled[0].status === "fulfilled" ? settled[0].value : [];
-      const automix = settled[1].status === "fulfilled" ? settled[1].value : [];
-      const peerTracks = settled
-        .slice(2)
-        .flatMap((res) => (res.status === "fulfilled" ? res.value : []));
-      remoteSecondary = [...peerTracks, ...automix];
+      // Stage 4: Deep-Session Music Taste Expansion (Wave 3+ or thin niche seed)
+      if (
+        songRadioPool.length + sameArtistPool.length + peerArtistPool.length < 8 ||
+        excludeIds.size >= 24
+      ) {
+        const expansionQueries: string[] = [];
+        if (tasteArtists.length > 0) {
+          const pick = tasteArtists[Math.floor(Math.random() * tasteArtists.length)];
+          expansionQueries.push(`${pick} top songs`);
+        }
+        if (tasteGenres.length > 0) {
+          const gPick = tasteGenres[Math.floor(Math.random() * tasteGenres.length)];
+          expansionQueries.push(`${gPick} hits`);
+        }
+        if (expansionQueries.length === 0 && isValidArtist) {
+          expansionQueries.push(`${primaryArtist} radio mix songs`);
+        }
+        if (expansionQueries.length > 0) {
+          const expSettled = await Promise.allSettled(
+            expansionQueries.slice(0, 2).map((q) => fetchGenreRadioTracks(q, "Taste Discovery", 8))
+          );
+          const expTracks = expSettled.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
+          peerArtistPool = [
+            ...peerArtistPool,
+            ...dedupeTracks(expTracks, excludeIds, excludeSignatures, seedTrack, mode),
+          ];
+        }
+      }
     } else {
       // Genre / Mood Smart Queue Mode
       const queries = modeMeta.queries;
       const pickedQuery = queries[Math.floor(Math.random() * queries.length)] || `${modeMeta.label} songs`;
-      const altQuery = queries.length > 1
-        ? queries[(queries.indexOf(pickedQuery) + 1) % queries.length]
-        : `${modeMeta.label} essentials`;
+      const altQuery =
+        queries.length > 1
+          ? queries[(queries.indexOf(pickedQuery) + 1) % queries.length]
+          : `${modeMeta.label} essentials`;
 
-      const tasks: Promise<TimeTrack[]>[] = [
+      const settled = await Promise.allSettled([
         fetchGenreRadioTracks(pickedQuery, modeMeta.label, 14),
         fetchGenreRadioTracks(altQuery, modeMeta.label, 10),
-      ];
-      const settled = await Promise.allSettled(tasks);
-      remotePrimary = settled[0].status === "fulfilled" ? settled[0].value : [];
-      remoteSecondary = settled[1].status === "fulfilled" ? settled[1].value : [];
+      ]);
+      const primaryGenre = settled[0].status === "fulfilled" ? settled[0].value : [];
+      const secondaryGenre = settled[1].status === "fulfilled" ? settled[1].value : [];
+      songRadioPool = dedupeTracks(primaryGenre, excludeIds, excludeSignatures, seedTrack, mode);
+      peerArtistPool = dedupeTracks(secondaryGenre, excludeIds, excludeSignatures, seedTrack, mode);
     }
   }
 
   // Local pool scoring (instant fallback for offline, web preview, and enrichment)
   const localCandidates = localPool
-    .filter((track) => (!offlineOnly || Boolean(track.filePath)))
+    .filter((track) => !offlineOnly || Boolean(track.filePath))
     .map((track) => ({
       track,
       score: scoreLocalSmartCandidate(track, seedTrack, mode, tasteGenres, tasteArtists),
@@ -642,34 +775,58 @@ export async function generateSmartQueueTracks(
     .sort((a, b) => b.score - a.score)
     .map((entry) => entry.track);
 
-  // Clean & deduplicate each stream
-  const cleanPrimary = dedupeTracks(remotePrimary, excludeIds, excludeSignatures, seedTrack, mode);
-  const cleanSecondary = dedupeTracks(remoteSecondary, excludeIds, excludeSignatures, seedTrack, mode);
   const cleanLocal = dedupeTracks(localCandidates, excludeIds, excludeSignatures, seedTrack, mode);
 
-  // Interleave primary radio + secondary variety + best local matches (Echoic Stage 3 pattern)
+  // Stage 3: Echoic Priority Ordering
+  // Lead with [Song-to-Song Radio, Same-Artist Hit] x2, then blend [Radio, Peer Hit, Same-Artist, Radio]
   const interleaved: TimeTrack[] = [];
-  let p = 0;
-  let s = 0;
-  let l = 0;
+  let rIdx = 0;
+  let aIdx = 0;
+  let pIdx = 0;
+  let lIdx = 0;
+
+  for (let lead = 0; lead < 2; lead += 1) {
+    if (rIdx < songRadioPool.length) interleaved.push(songRadioPool[rIdx++]);
+    if (aIdx < sameArtistPool.length) interleaved.push(sameArtistPool[aIdx++]);
+  }
 
   while (
     interleaved.length < limit * 2 &&
-    (p < cleanPrimary.length || s < cleanSecondary.length || l < cleanLocal.length)
+    (rIdx < songRadioPool.length ||
+      aIdx < sameArtistPool.length ||
+      pIdx < peerArtistPool.length ||
+      (songRadioPool.length < 5 && lIdx < cleanLocal.length))
   ) {
-    if (p < cleanPrimary.length) interleaved.push(cleanPrimary[p++]);
-    if (p < cleanPrimary.length) interleaved.push(cleanPrimary[p++]);
-    if (s < cleanSecondary.length) interleaved.push(cleanSecondary[s++]);
-    if (cleanPrimary.length < 6 && l < cleanLocal.length) interleaved.push(cleanLocal[l++]);
+    if (rIdx < songRadioPool.length) interleaved.push(songRadioPool[rIdx++]);
+    if (pIdx < peerArtistPool.length) interleaved.push(peerArtistPool[pIdx++]);
+    if (aIdx < sameArtistPool.length) interleaved.push(sameArtistPool[aIdx++]);
+    if (rIdx < songRadioPool.length) interleaved.push(songRadioPool[rIdx++]);
+    if (songRadioPool.length < 5 && lIdx < cleanLocal.length) interleaved.push(cleanLocal[lIdx++]);
   }
 
   // Append remaining local fallback if remote didn't fill enough
-  while (interleaved.length < limit * 2 && l < cleanLocal.length) {
-    interleaved.push(cleanLocal[l++]);
+  while (interleaved.length < limit * 2 && lIdx < cleanLocal.length) {
+    interleaved.push(cleanLocal[lIdx++]);
   }
 
   // Final strict dedupe across merged streams
-  const finalUnique = dedupeTracks(interleaved, excludeIds, excludeSignatures, seedTrack, mode);
+  let finalUnique = dedupeTracks(interleaved, excludeIds, excludeSignatures, seedTrack, mode);
+
+  // Never-end safety net: if strict filtering/exclusions left 0 tracks, fall back to
+  // any clean remote/local candidate other than the seed track itself so playback never stops.
+  if (finalUnique.length === 0) {
+    const fallbackPool = [...songRadioPool, ...sameArtistPool, ...peerArtistPool, ...localCandidates];
+    const seedKey = seedTrack.videoId || seedTrack.id;
+    const seenFallback = new Set<string>([seedTrack.id, seedTrack.videoId, seedKey].filter(Boolean));
+    finalUnique = fallbackPool.filter((track) => {
+      const key = track.videoId || track.id;
+      if (!key || seenFallback.has(key) || seenFallback.has(track.id)) return false;
+      seenFallback.add(key);
+      if (track.id) seenFallback.add(track.id);
+      return true;
+    });
+  }
+
   const paced = paceArtists(finalUnique, mode === "similar-artist" ? 3 : 2);
 
   return paced.slice(0, limit);

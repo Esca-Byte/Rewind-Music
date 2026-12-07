@@ -7,18 +7,25 @@ import {
   Flame,
   Heart,
   Infinity as InfinityIcon,
+  LoaderCircle,
+  Moon,
   MoreHorizontal,
   Music2,
   Plus,
   Play,
   Radio,
+  RefreshCw,
   Shuffle,
   Sparkles,
+  Sun,
+  Sunrise,
+  Sunset,
 } from "lucide-react";
-import { TrackRow } from "@/components/track/TrackRow";
+import { TrackRow, type TrackDownloadStatus } from "@/components/track/TrackRow";
 import { getTrackCoverUrl } from "@/components/time/album-object";
+import { fetchGenreRadioTracks, isTauriEnvironment } from "@/lib/tauri-audio";
 import type { Playlist } from "@/lib/time/playlists";
-import type { TimeTrack } from "@/lib/time/types";
+import { clock, type TimeTrack } from "@/lib/time/types";
 import { SMART_QUEUE_MODES, type SmartQueueModeId } from "@/lib/time/smart-queue";
 import type { View } from "@/types/music";
 
@@ -29,11 +36,18 @@ interface ExploreViewProps {
   history: Array<{ id: string; playedAt: number | string | Date; track: TimeTrack }>;
   currentTrack?: TimeTrack;
   personalizedTracks: TimeTrack[];
+  tasteTracks: TimeTrack[];
+  tasteLoading: boolean;
+  tasteGenres: string[];
+  tasteArtists: string[];
   currentTrackVideoId?: string;
   isPlaying: boolean;
   smartQueueMode: SmartQueueModeId;
   autoQueueEnabled: boolean;
   isSaved: (track: TimeTrack) => boolean;
+  getDownloadStatus?: (track: TimeTrack) => TrackDownloadStatus;
+  onPlaySingleWithRadio?: (track: TimeTrack) => void;
+  onOpenTasteEditor: () => void;
   onNavigate: (view: View) => void;
   onOpenPlaylist: (id: string) => void;
   onPlayPlaylist: (pl: { title: string; tracks: TimeTrack[] }, shuffle?: boolean) => void;
@@ -68,11 +82,18 @@ export function ExploreView({
   history,
   currentTrack,
   personalizedTracks,
+  tasteTracks,
+  tasteLoading,
+  tasteGenres,
+  tasteArtists,
   currentTrackVideoId,
   isPlaying,
   smartQueueMode,
   autoQueueEnabled,
   isSaved,
+  getDownloadStatus,
+  onPlaySingleWithRadio,
+  onOpenTasteEditor,
   onNavigate,
   onOpenPlaylist,
   onPlayPlaylist,
@@ -96,6 +117,97 @@ export function ExploreView({
   const [showAllPreviews, setShowAllPreviews] = React.useState(false);
   const moreMenuRef = React.useRef<HTMLDivElement>(null);
   const swipeStart = React.useRef<{ x: number; y: number } | null>(null);
+
+  // Echoic Time-of-Day Smart Home Shelf (adapts to local clock + user taste genres)
+  const timeWindowMeta = React.useMemo(() => {
+    const hour = new Date().getHours();
+    if (hour >= 5 && hour <= 11) {
+      return {
+        id: "morning",
+        title: "Morning Focus",
+        subtitle: "Fresh acoustic, indie & uplifting starts for your morning",
+        query: "Morning Acoustic Indie Uplifting Songs",
+        icon: Sunrise,
+      };
+    }
+    if (hour >= 12 && hour <= 16) {
+      return {
+        id: "afternoon",
+        title: "Afternoon Boost",
+        subtitle: "Upbeat anthems & midday energy to power your afternoon",
+        query: "Upbeat Pop Hits Midday Energy Songs",
+        icon: Sun,
+      };
+    }
+    if (hour >= 17 && hour <= 21) {
+      return {
+        id: "evening",
+        title: "Evening Drive",
+        subtitle: "Cruising melodies & golden-hour favorites",
+        query: "Evening Drive Golden Hour Vibes Songs",
+        icon: Sunset,
+      };
+    }
+    return {
+      id: "night",
+      title: "Late Night Chill",
+      subtitle: "Midnight lo-fi, soulful vocals & soft late-night tracks",
+      query: "Late Night Lofi Soulful Chill Songs",
+      icon: Moon,
+    };
+  }, []);
+
+  const [timeShelfTracks, setTimeShelfTracks] = React.useState<TimeTrack[]>([]);
+  const [timeShelfLoading, setTimeShelfLoading] = React.useState(false);
+  const primaryTasteGenre = tasteGenres[0] || "";
+
+  const loadTimeOfDayShelf = React.useCallback(
+    async (forceRefresh = false) => {
+      if (!isTauriEnvironment()) return;
+      const cacheKey = `rewind-tod-shelf-v1-${timeWindowMeta.id}-${primaryTasteGenre.toLowerCase()}`;
+      if (!forceRefresh && typeof window !== "undefined") {
+        try {
+          const cached = window.sessionStorage.getItem(cacheKey);
+          if (cached) {
+            const parsed = JSON.parse(cached) as TimeTrack[];
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              setTimeShelfTracks(parsed);
+              return;
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      setTimeShelfLoading(true);
+      try {
+        const query = primaryTasteGenre
+          ? `${timeWindowMeta.query} ${primaryTasteGenre}`
+          : timeWindowMeta.query;
+        const fetched = await fetchGenreRadioTracks(query, timeWindowMeta.title, 10);
+        if (fetched.length > 0) {
+          setTimeShelfTracks(fetched);
+          if (typeof window !== "undefined") {
+            try {
+              window.sessionStorage.setItem(cacheKey, JSON.stringify(fetched));
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+      } finally {
+        setTimeShelfLoading(false);
+      }
+    },
+    [timeWindowMeta, primaryTasteGenre]
+  );
+
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadTimeOfDayShelf(false);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadTimeOfDayShelf]);
 
   React.useEffect(() => {
     if (!moreOpen) return;
@@ -331,6 +443,154 @@ export function ExploreView({
         </section>
       )}
 
+      {(tasteTracks.length > 0 || tasteLoading || tasteGenres.length > 0 || tasteArtists.length > 0) && (
+        <section className="home-shelf taste-picks-shelf">
+          <div className="section-header home-shelf-header">
+            <div>
+              <h2><Sparkles size={19} /> Picked For Your Taste</h2>
+              <p>
+                {tasteArtists.length > 0
+                  ? `Curated around ${tasteArtists.slice(0, 3).join(", ")}${tasteGenres.length ? ` & ${tasteGenres.slice(0, 2).join(", ")}` : ""}`
+                  : "Personalized recommendations from your selected genres & artists."}
+              </p>
+            </div>
+            <div className="taste-shelf-actions">
+              {tasteTracks.length > 0 && (
+                <button
+                  type="button"
+                  className="quiet-button"
+                  onClick={() => onPlayPlaylist({ title: "Picked For Your Taste", tracks: tasteTracks }, false)}
+                >
+                  <Play size={13} fill="currentColor" /> Play Mix
+                </button>
+              )}
+              <button type="button" className="text-link" onClick={onOpenTasteEditor}>
+                Edit Taste <ArrowRight size={14} />
+              </button>
+            </div>
+          </div>
+
+          {tasteLoading && tasteTracks.length === 0 ? (
+            <div className="taste-loading-note">Building your personalized song mix…</div>
+          ) : (
+            <div className="recording-list">
+              {tasteTracks.slice(0, 8).map((track, index) => (
+                <TrackRow
+                  key={`taste-${track.id}-${index}`}
+                  track={track}
+                  index={index}
+                  list={tasteTracks}
+                  suffix="taste"
+                  isPlayingCurrent={currentTrackVideoId === track.videoId}
+                  isPlaying={isPlaying}
+                  isSaved={isSaved(track)}
+                  downloadStatus={getDownloadStatus?.(track)}
+                  onChoose={onChooseTrack}
+                  onPlayNext={onPlayNext}
+                  onAddToQueue={onAddToQueue}
+                  onStartRadio={onStartRadio}
+                  onOpenAddToPlaylist={onOpenAddToPlaylist}
+                  onToggleFavorite={onToggleFavorite}
+                  onDownload={onDownload}
+                  onOpenDetails={onOpenDetails}
+                  onOpenArtist={onOpenArtist}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {(timeShelfTracks.length > 0 || timeShelfLoading) && (
+        <section className="home-shelf tod-smart-shelf">
+          <div className="section-header home-shelf-header">
+            <div>
+              <h2>
+                {React.createElement(timeWindowMeta.icon, { size: 19 })} {timeWindowMeta.title}
+              </h2>
+              <p>{timeWindowMeta.subtitle}</p>
+            </div>
+            <div className="taste-shelf-actions">
+              {timeShelfTracks.length > 0 && (
+                <button
+                  type="button"
+                  className="quiet-button"
+                  onClick={() =>
+                    onPlayPlaylist({ title: timeWindowMeta.title, tracks: timeShelfTracks }, false)
+                  }
+                >
+                  <Play size={13} fill="currentColor" /> Play Mix
+                </button>
+              )}
+              <button
+                type="button"
+                className="icon-button"
+                disabled={timeShelfLoading}
+                onClick={() => void loadTimeOfDayShelf(true)}
+                title={`Refresh ${timeWindowMeta.title}`}
+                aria-label={`Refresh ${timeWindowMeta.title}`}
+              >
+                {timeShelfLoading ? (
+                  <LoaderCircle size={14} className="spinner" />
+                ) : (
+                  <RefreshCw size={14} />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {timeShelfLoading && timeShelfTracks.length === 0 ? (
+            <div className="taste-loading-note">Tuning your {timeWindowMeta.title.toLowerCase()} mix…</div>
+          ) : (
+            <div className="home-trending-grid">
+              {timeShelfTracks.slice(0, 6).map((track, idx) => (
+                <article
+                  className={`home-track-card ${
+                    currentTrackVideoId && currentTrackVideoId === track.videoId ? "is-current" : ""
+                  }`}
+                  key={`tod-${track.id}-${idx}`}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() =>
+                    onPlaySingleWithRadio
+                      ? onPlaySingleWithRadio(track)
+                      : onChooseTrack(track, [track])
+                  }
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      if (onPlaySingleWithRadio) onPlaySingleWithRadio(track);
+                      else onChooseTrack(track, [track]);
+                    }
+                  }}
+                >
+                  <div className="home-track-artwork">
+                    <img src={getTrackCoverUrl(track)} alt="" loading="lazy" />
+                    <span className="home-track-play">
+                      <Play size={15} fill="currentColor" />
+                    </span>
+                  </div>
+                  <div className="home-track-copy">
+                    <strong title={track.title}>
+                      {track.title.replace(/\s+(Official|MV|M\/V).*$/i, "")}
+                    </strong>
+                    <span>{track.artist}</span>
+                  </div>
+                  <div className="home-track-meta">
+                    <span>
+                      <Music2 size={11} /> {timeWindowMeta.title}
+                    </span>
+                    <span>
+                      <Clock3 size={11} /> {clock(track.duration)}
+                    </span>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       <section className="home-shelf smart-radio-shelf">
         <div className="section-header home-shelf-header">
           <div>
@@ -421,9 +681,17 @@ export function ExploreView({
               key={`trending-${track.id}`}
               role="button"
               tabIndex={0}
-              onClick={() => onChooseTrack(track, trendingTracks)}
+              onClick={() =>
+                onPlaySingleWithRadio
+                  ? onPlaySingleWithRadio(track)
+                  : onChooseTrack(track, [track])
+              }
               onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") onChooseTrack(track, trendingTracks);
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  if (onPlaySingleWithRadio) onPlaySingleWithRadio(track);
+                  else onChooseTrack(track, [track]);
+                }
               }}
             >
               <div className="home-track-artwork">
@@ -437,7 +705,7 @@ export function ExploreView({
               </div>
               <div className="home-track-meta">
                 <span><Music2 size={11} /> Full track</span>
-                <span><Clock3 size={11} /> {Math.round(track.duration / 60)}m</span>
+                <span><Clock3 size={11} /> {clock(track.duration)}</span>
               </div>
             </article>
           ))}
@@ -459,7 +727,11 @@ export function ExploreView({
                 type="button"
                 className="home-recent-card"
                 key={`recent-${track.id}-${index}`}
-                onClick={() => onChooseTrack(track, recentTracks)}
+                onClick={() =>
+                  onPlaySingleWithRadio
+                    ? onPlaySingleWithRadio(track)
+                    : onChooseTrack(track, [track])
+                }
                 title={`Play ${track.title}`}
               >
                 <span className="home-recent-artwork">
@@ -566,6 +838,7 @@ export function ExploreView({
                 isPlayingCurrent={currentTrackVideoId === track.videoId}
                 isPlaying={isPlaying}
                 isSaved={isSaved(track)}
+                downloadStatus={getDownloadStatus?.(track)}
                 onChoose={onChooseTrack}
                 onPlayNext={onPlayNext}
                 onAddToQueue={onAddToQueue}

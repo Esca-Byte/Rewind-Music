@@ -17,18 +17,11 @@ import {
 import { clock, type TimeTrack } from "@/lib/time/types";
 import { Artwork } from "@/components/time/album-object";
 import { trackIdentityKey } from "@/components/time/use-time-player";
-import {
-  getSmartQueueMode,
-  SMART_QUEUE_MODES,
-  type SmartQueueModeId,
-} from "@/lib/time/smart-queue";
 
 interface QueueDrawerProps {
   currentTrack: TimeTrack;
   queue: TimeTrack[];
   autoQueuedIds: Set<string>;
-  autoQueueEnabled: boolean;
-  smartQueueMode: SmartQueueModeId;
   isRefillingAutoQueue: boolean;
   onClose: () => void;
   onClearQueue: () => void;
@@ -36,8 +29,6 @@ interface QueueDrawerProps {
   onPlayNext: (track: TimeTrack) => void;
   onRemoveFromQueue: (index: number) => void;
   onReorderQueue: (fromIndex: number, toIndex: number) => void;
-  onToggleAutoQueue: (enabled: boolean) => void;
-  onSelectSmartQueueMode: (mode: SmartQueueModeId) => void;
   onStartSongRadio: (track: TimeTrack) => void;
   onRefreshAutoQueue: () => void;
   onSaveQueueAsPlaylist: (title: string, tracks: TimeTrack[]) => void;
@@ -52,8 +43,6 @@ export function QueueDrawer({
   currentTrack,
   queue,
   autoQueuedIds,
-  autoQueueEnabled,
-  smartQueueMode,
   isRefillingAutoQueue,
   onClose,
   onClearQueue,
@@ -61,8 +50,6 @@ export function QueueDrawer({
   onPlayNext,
   onRemoveFromQueue,
   onReorderQueue,
-  onToggleAutoQueue,
-  onSelectSmartQueueMode,
   onStartSongRadio,
   onRefreshAutoQueue,
   onSaveQueueAsPlaylist,
@@ -71,8 +58,6 @@ export function QueueDrawer({
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [saveOpen, setSaveOpen] = useState(false);
   const [playlistName, setPlaylistName] = useState("");
-
-  const activeMode = getSmartQueueMode(smartQueueMode);
 
   const { explicitUpcoming, autoUpcoming, upcomingCount } = useMemo(() => {
     const activeIndex = queue.findIndex(
@@ -227,19 +212,8 @@ export function QueueDrawer({
         </button>
       </div>
 
-      {/* Echoic-inspired Action Bar */}
+      {/* Echoic-inspired Action Bar (Auto-Queue always enabled) */}
       <div className="queue-action-pills" role="toolbar" aria-label="Queue controls">
-        <button
-          type="button"
-          className={`queue-pill-btn ${autoQueueEnabled ? "is-active" : ""}`}
-          onClick={() => onToggleAutoQueue(!autoQueueEnabled)}
-          aria-pressed={autoQueueEnabled}
-          title={autoQueueEnabled ? "Auto-Queue is active (endless playback)" : "Turn on endless Auto-Queue"}
-        >
-          <InfinityIcon size={13} />
-          <span>Auto</span>
-        </button>
-
         <button
           type="button"
           className="queue-pill-btn is-radio"
@@ -257,7 +231,7 @@ export function QueueDrawer({
           title="Save current queue as a custom playlist"
         >
           <BookmarkPlus size={13} />
-          <span>Save</span>
+          <span>Save Queue</span>
         </button>
 
         <button
@@ -276,7 +250,7 @@ export function QueueDrawer({
             type="button"
             className="queue-pill-btn is-danger"
             onClick={onClearQueue}
-            title="Clear upcoming songs"
+            title="Clear upcoming songs and refresh queue"
           >
             <Trash2 size={12} />
             <span>Clear</span>
@@ -302,32 +276,6 @@ export function QueueDrawer({
           </button>
         </form>
       )}
-
-      {/* Smart Queue Genre & Mood Vibe Selector */}
-      <div className="queue-vibe-strip-wrap">
-        <div className="queue-vibe-label">
-          <span>SMART VIBE</span>
-          <small>{activeMode.description}</small>
-        </div>
-        <div className="queue-vibe-chips" role="tablist" aria-label="Smart queue genre and mood">
-          {SMART_QUEUE_MODES.map((mode) => {
-            const active = smartQueueMode === mode.id && autoQueueEnabled;
-            return (
-              <button
-                key={mode.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                className={`queue-vibe-chip ${active ? "active" : ""}`}
-                onClick={() => onSelectSmartQueueMode(mode.id)}
-                title={mode.description}
-              >
-                {mode.shortLabel}
-              </button>
-            );
-          })}
-        </div>
-      </div>
 
       {/* Scrollable Queue Body */}
       <div className="queue-sections">
@@ -356,66 +304,43 @@ export function QueueDrawer({
           </div>
           {explicitUpcoming.length === 0 ? (
             <p className="queue-empty-note">
-              {autoQueueEnabled
-                ? "Your added tracks will appear here ahead of Auto-Queue."
-                : "No songs queued. Use Play Next or Add to Queue on any track."}
+              Your added tracks appear here ahead of Auto-Queue.
             </p>
           ) : (
             explicitUpcoming.map((entry) => renderRow(entry, false))
           )}
         </div>
 
-        {/* Tier 2: Auto-Queued Evolving Mix */}
-        {(autoQueueEnabled || autoUpcoming.length > 0 || isRefillingAutoQueue) && (
-          <div className="queue-group queue-auto-group">
-            <div className="queue-auto-divider" role="separator">
-              <i />
-              <span>
-                <InfinityIcon size={12} />
-                AUTO-QUEUED · {activeMode.shortLabel.toUpperCase()}
-              </span>
-              <i />
-            </div>
-
-            {autoUpcoming.map((entry) => renderRow(entry, true))}
-
-            {isRefillingAutoQueue && (
-              <div className="queue-refilling-row" role="status" aria-live="polite">
-                <LoaderCircle size={14} className="spinner" />
-                <span>Curating {activeMode.label.toLowerCase()} tracks…</span>
-              </div>
-            )}
-
-            {!isRefillingAutoQueue && autoUpcoming.length === 0 && autoQueueEnabled && (
-              <div className="queue-empty-auto">
-                <p>Ready to keep the music flowing when your queue winds down.</p>
-                <button
-                  type="button"
-                  className="queue-pill-btn is-active"
-                  onClick={onRefreshAutoQueue}
-                >
-                  <RefreshCw size={12} /> Fill {activeMode.shortLabel} Mix
-                </button>
-              </div>
-            )}
+        {/* Tier 2: Auto-Queued Evolving Mix (Always On) */}
+        <div className="queue-group queue-auto-group">
+          <div className="queue-auto-divider" role="separator">
+            <i />
+            <span>
+              <InfinityIcon size={12} />
+              AUTO-QUEUED · EVOLVING MIX
+            </span>
+            <i />
           </div>
-        )}
 
-        {!autoQueueEnabled && autoUpcoming.length === 0 && (
-          <div className="queue-auto-off-card">
-            <div>
-              <strong>Auto-Queue is paused</strong>
-              <span>Turn it on for endless genre &amp; vibe-matched playback.</span>
+          {autoUpcoming.map((entry) => renderRow(entry, true))}
+
+          {isRefillingAutoQueue && (
+            <div className="queue-refilling-row" role="status" aria-live="polite">
+              <LoaderCircle size={14} className="spinner" />
+              <span>Generating more endless tracks…</span>
             </div>
-            <button
-              type="button"
-              className="queue-pill-btn is-active"
-              onClick={() => onToggleAutoQueue(true)}
-            >
-              <InfinityIcon size={13} /> Enable
-            </button>
-          </div>
-        )}
+          )}
+
+          {!isRefillingAutoQueue && autoUpcoming.length === 0 && (
+            <div className="queue-empty-auto">
+              <p>
+                {explicitUpcoming.length > 0
+                  ? "Evolving mix will seamlessly continue after your upcoming tracks."
+                  : "Evolving mix is preparing your next tracks automatically…"}
+              </p>
+            </div>
+          )}
+        </div>
       </div>
     </aside>
   );

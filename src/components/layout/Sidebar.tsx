@@ -8,12 +8,14 @@ import {
   Heart,
   History,
   ListMusic,
+  Play,
   Plus,
   Rewind,
   Settings,
 } from "lucide-react";
 import type { View, UserPlaylist } from "@/types/music";
 import type { Playlist } from "@/lib/time/playlists";
+import type { TimeTrack } from "@/lib/time/types";
 
 interface SidebarProps {
   view: View;
@@ -23,6 +25,7 @@ interface SidebarProps {
   favoritesCount: number;
   onNavigate: (view: View) => void;
   onOpenPlaylist: (id: string) => void;
+  onPlayPlaylist?: (pl: { title: string; tracks: TimeTrack[] }, shuffle?: boolean) => void;
   onOpenNewPlaylistModal: () => void;
 }
 
@@ -44,6 +47,7 @@ export function Sidebar({
   favoritesCount,
   onNavigate,
   onOpenPlaylist,
+  onPlayPlaylist,
   onOpenNewPlaylistModal,
 }: SidebarProps) {
   return (
@@ -88,33 +92,77 @@ export function Sidebar({
         </div>
         <div className="sidebar-playlist-links">
           {customPlaylists.map((pl) => (
-            <button
+            <div
               key={pl.id}
               className={`sidebar-playlist-item ${
                 view === "playlists" && selectedPlaylistId === pl.id ? "active" : ""
               }`}
+              role="button"
+              tabIndex={0}
               onClick={() => onOpenPlaylist(pl.id)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onOpenPlaylist(pl.id);
+                }
+              }}
             >
               <span
                 className="sidebar-pl-dot"
                 style={{ background: pl.accent || "#e0a82e" }}
               />
               <span className="sidebar-pl-name">{pl.title}</span>
+              {onPlayPlaylist && pl.tracks.length > 0 ? (
+                <button
+                  type="button"
+                  className="sidebar-pl-quickplay"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onPlayPlaylist({ title: pl.title, tracks: pl.tracks }, false);
+                  }}
+                  title={`Play ${pl.title}`}
+                  aria-label={`Play ${pl.title}`}
+                >
+                  <Play size={10} fill="currentColor" />
+                </button>
+              ) : null}
               <small>{pl.tracks.length}</small>
-            </button>
+            </div>
           ))}
           {curatedPlaylists.map((pl) => (
-            <button
+            <div
               key={pl.id}
               className={`sidebar-playlist-item ${
                 view === "playlists" && selectedPlaylistId === pl.id ? "active" : ""
               }`}
+              role="button"
+              tabIndex={0}
               onClick={() => onOpenPlaylist(pl.id)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onOpenPlaylist(pl.id);
+                }
+              }}
             >
               <span className="sidebar-pl-dot" style={{ background: pl.accent }} />
               <span className="sidebar-pl-name">{pl.title}</span>
+              {onPlayPlaylist && pl.tracks.length > 0 ? (
+                <button
+                  type="button"
+                  className="sidebar-pl-quickplay"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onPlayPlaylist(pl, false);
+                  }}
+                  title={`Play ${pl.title}`}
+                  aria-label={`Play ${pl.title}`}
+                >
+                  <Play size={10} fill="currentColor" />
+                </button>
+              ) : null}
               <small>{pl.trackCount}</small>
-            </button>
+            </div>
           ))}
         </div>
       </div>

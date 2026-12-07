@@ -3,6 +3,7 @@
 import React, { type CSSProperties } from "react";
 import {
   ArrowDownToLine,
+  Check,
   Clock3,
   Heart,
   ListMusic,
@@ -25,6 +26,7 @@ import { clock, type TimeTrack } from "@/lib/time/types";
 import type { RepeatMode } from "@/lib/time/smart-queue";
 import { Artwork } from "@/components/time/album-object";
 import type { SleepTimerMinutes } from "@/components/time/use-sleep-timer";
+import type { TrackDownloadStatus } from "@/components/track/TrackRow";
 
 interface PersistentPlayerProps {
   track: TimeTrack;
@@ -42,6 +44,7 @@ interface PersistentPlayerProps {
   eqEnabled: boolean;
   playbackSpeed: number;
   isSaved: boolean;
+  downloadStatus?: TrackDownloadStatus;
   queueOpen: boolean;
   lyricsOpen: boolean;
   onTogglePlay: () => void;
@@ -86,6 +89,7 @@ export function PersistentPlayer({
   eqEnabled,
   playbackSpeed,
   isSaved,
+  downloadStatus = "idle",
   queueOpen,
   lyricsOpen,
   onTogglePlay,
@@ -172,12 +176,27 @@ export function PersistentPlayer({
           {track.videoId && (
             <button
               type="button"
-              className="icon-button player-download-btn"
+              className={`icon-button player-download-btn ${
+                Boolean(track.filePath) || downloadStatus === "downloaded" ? "is-downloaded" : ""
+              }`}
+              disabled={downloadStatus === "downloading"}
               onClick={() => onDownload(track)}
               aria-label={`Download ${track.title}`}
-              title={`Download audio for ${track.title}`}
+              title={
+                downloadStatus === "downloading"
+                  ? `Downloading ${track.title}…`
+                  : Boolean(track.filePath) || downloadStatus === "downloaded"
+                  ? `${track.title} is saved offline`
+                  : `Download audio for ${track.title}`
+              }
             >
-              <ArrowDownToLine size={17} />
+              {downloadStatus === "downloading" ? (
+                <LoaderCircle size={16} className="spinner" />
+              ) : Boolean(track.filePath) || downloadStatus === "downloaded" ? (
+                <Check size={16} strokeWidth={2.5} />
+              ) : (
+                <ArrowDownToLine size={17} />
+              )}
             </button>
           )}
         </div>

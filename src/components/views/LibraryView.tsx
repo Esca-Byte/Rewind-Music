@@ -2,7 +2,7 @@
 
 import React from "react";
 import { ArrowRight, CalendarDays, Heart, History, Play, Radio, X } from "lucide-react";
-import { TrackRow } from "@/components/track/TrackRow";
+import { TrackRow, type TrackDownloadStatus } from "@/components/track/TrackRow";
 import type { TimeTrack } from "@/lib/time/types";
 import type { View } from "@/types/music";
 
@@ -15,6 +15,7 @@ interface LibraryViewProps {
   currentTrackVideoId?: string;
   isPlaying: boolean;
   isSaved: (track: TimeTrack) => boolean;
+  getDownloadStatus?: (track: TimeTrack) => TrackDownloadStatus;
   onSetMemoryDate: (date: string) => void;
   onNavigate: (view: View) => void;
   onChooseTrack: (track: TimeTrack, list: TimeTrack[]) => void;
@@ -43,6 +44,7 @@ export function LibraryView({
   currentTrackVideoId,
   isPlaying,
   isSaved,
+  getDownloadStatus,
   onSetMemoryDate,
   onNavigate,
   onChooseTrack,
@@ -88,6 +90,7 @@ export function LibraryView({
                 isPlayingCurrent={currentTrackVideoId === track.videoId}
                 isPlaying={isPlaying}
                 isSaved={isSaved(track)}
+                downloadStatus={getDownloadStatus?.(track)}
                 onChoose={onChooseTrack}
                 onPlayNext={onPlayNext}
                 onAddToQueue={onAddToQueue}
@@ -186,6 +189,7 @@ export function LibraryView({
                 isPlayingCurrent={currentTrackVideoId === memory.track.videoId}
                 isPlaying={isPlaying}
                 isSaved={isSaved(memory.track)}
+                downloadStatus={getDownloadStatus?.(memory.track)}
                 onChoose={onChooseTrack}
                 onPlayNext={onPlayNext}
                 onAddToQueue={onAddToQueue}

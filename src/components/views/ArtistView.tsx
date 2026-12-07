@@ -1,10 +1,25 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, LoaderCircle, Play, Radio, Shuffle, Sparkles, Users } from "lucide-react";
-import { TrackRow } from "@/components/track/TrackRow";
+import {
+  ArrowLeft,
+  Disc3,
+  LoaderCircle,
+  Play,
+  Radio,
+  Shuffle,
+  Sparkles,
+  Users,
+} from "lucide-react";
+import { TrackRow, type TrackDownloadStatus } from "@/components/track/TrackRow";
 import { getTrackCoverUrl } from "@/components/time/album-object";
-import { fetchGenreRadioTracks, isTauriEnvironment } from "@/lib/tauri-audio";
+import {
+  fetchArtistProfileNative,
+  fetchGenreRadioTracks,
+  isTauriEnvironment,
+  type ArtistAlbumRelease,
+  type ArtistPortraitResult,
+} from "@/lib/tauri-audio";
 import { getCuratedScenePeers, primaryArtistName } from "@/lib/time/smart-queue";
 import type { TimeTrack } from "@/lib/time/types";
 
@@ -14,8 +29,10 @@ interface ArtistViewProps {
   currentTrackVideoId?: string;
   isPlaying: boolean;
   isSaved: (track: TimeTrack) => boolean;
+  getDownloadStatus?: (track: TimeTrack) => TrackDownloadStatus;
   onBack: () => void;
   onOpenArtist: (artist: string) => void;
+  onRunSearch?: (query: string) => void;
   onChooseTrack: (track: TimeTrack, list: TimeTrack[]) => void;
   onPlayNext: (track: TimeTrack) => void;
   onAddToQueue: (track: TimeTrack) => void;
@@ -23,6 +40,7 @@ interface ArtistViewProps {
   onOpenAddToPlaylist: (track: TimeTrack) => void;
   onToggleFavorite: (track: TimeTrack) => void;
   onDownload: (track: TimeTrack) => void;
+  onOpenDetails?: (track: TimeTrack) => void;
 }
 
 export function ArtistView({
@@ -31,8 +49,10 @@ export function ArtistView({
   currentTrackVideoId,
   isPlaying,
   isSaved,
+  getDownloadStatus,
   onBack,
   onOpenArtist,
+  onRunSearch,
   onChooseTrack,
   onPlayNext,
   onAddToQueue,
@@ -40,36 +60,81 @@ export function ArtistView({
   onOpenAddToPlaylist,
   onToggleFavorite,
   onDownload,
+  onOpenDetails,
 }: ArtistViewProps) {
   const cleanName = primaryArtistName(artistName) || artistName;
-  const [remoteState, setRemoteState] = useState<{ artist: string; tracks: TimeTrack[] }>({
+  const [profileState, setProfileState] = useState<{
+    artist: string;
+    artworkUrl: string;
+    fansSubtitle: string;
+    tracks: TimeTrack[];
+    relatedArtists: ArtistPortraitResult[];
+    albums: ArtistAlbumRelease[];
+  }>({
     artist: "",
+    artworkUrl: "",
+    fansSubtitle: "",
     tracks: [],
+    relatedArtists: [],
+    albums: [],
   });
 
   useEffect(() => {
     if (!cleanName || !isTauriEnvironment()) return;
     let cancelled = false;
-    void fetchGenreRadioTracks(`${cleanName} top songs`, cleanName, 18)
-      .then((results) => {
-        if (!cancelled) setRemoteState({ artist: cleanName, tracks: results });
+
+    void fetchArtistProfileNative(cleanName)
+      .then(async (profile) => {
+        if (cancelled) return;
+        if (profile && profile.topTracks.length > 0) {
+          setProfileState({
+            artist: cleanName,
+            artworkUrl: profile.artworkUrl,
+            fansSubtitle: profile.fansSubtitle,
+            tracks: profile.topTracks,
+            relatedArtists: profile.relatedArtists,
+            albums: profile.albums,
+          });
+          return;
+        }
+        const fallbackTracks = await fetchGenreRadioTracks(`${cleanName} top songs`, cleanName, 18);
+        if (!cancelled) {
+          setProfileState({
+            artist: cleanName,
+            artworkUrl: profile?.artworkUrl || "",
+            fansSubtitle: profile?.fansSubtitle || "",
+            tracks: fallbackTracks,
+            relatedArtists: profile?.relatedArtists || [],
+            albums: profile?.albums || [],
+          });
+        }
       })
       .catch(() => {
-        if (!cancelled) setRemoteState({ artist: cleanName, tracks: [] });
+        if (!cancelled) {
+          setProfileState({
+            artist: cleanName,
+            artworkUrl: "",
+            fansSubtitle: "",
+            tracks: [],
+            relatedArtists: [],
+            albums: [],
+          });
+        }
       });
+
     return () => {
       cancelled = true;
     };
   }, [cleanName]);
 
-  const loading = isTauriEnvironment() && remoteState.artist !== cleanName;
+  const loading = isTauriEnvironment() && profileState.artist !== cleanName;
 
   const combinedTracks = useMemo(() => {
     const lower = cleanName.toLowerCase();
     const localMatches = localTracks.filter((track) =>
       track.artist.toLowerCase().includes(lower)
     );
-    const remoteMatches = remoteState.artist === cleanName ? remoteState.tracks : [];
+    const remoteMatches = profileState.artist === cleanName ? profileState.tracks : [];
     const seen = new Set<string>();
     return [...localMatches, ...remoteMatches].filter((track) => {
       const key = track.videoId || track.id;
@@ -77,24 +142,51 @@ export function ArtistView({
       seen.add(key);
       return true;
     });
-  }, [cleanName, localTracks, remoteState]);
+  }, [cleanName, localTracks, profileState]);
 
   const heroTrack = combinedTracks[0];
-  const similarArtists = useMemo(() => {
-    if (heroTrack) return getCuratedScenePeers(heroTrack);
-    return getCuratedScenePeers({
-      id: "seed",
-      videoId: "",
-      title: "",
-      artist: cleanName,
-      album: "",
-      genre: "",
-      year: null,
-      duration: 180,
-      cover: "",
-      source: "youtube",
-    });
-  }, [heroTrack, cleanName]);
+  const heroPortrait =
+    (profileState.artist === cleanName && profileState.artworkUrl) ||
+    (heroTrack ? getTrackCoverUrl(heroTrack) : "");
+  const fansBadge = profileState.artist === cleanName ? profileState.fansSubtitle : "";
+
+  const similarArtists = useMemo<ArtistPortraitResult[]>(() => {
+    const deezerPeers = profileState.artist === cleanName ? profileState.relatedArtists : [];
+    const curatedNames = heroTrack
+      ? getCuratedScenePeers(heroTrack)
+      : getCuratedScenePeers({
+          id: "seed",
+          videoId: "",
+          title: "",
+          artist: cleanName,
+          album: "",
+          genre: "",
+          year: null,
+          duration: 180,
+          cover: "",
+          source: "youtube",
+        });
+
+    const seen = new Set<string>();
+    const merged: ArtistPortraitResult[] = [];
+    for (const item of deezerPeers) {
+      const key = item.name.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(item);
+      }
+    }
+    for (const name of curatedNames) {
+      const key = name.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push({ name, artworkUrl: "", subtitle: "Scene Peer" });
+      }
+    }
+    return merged.slice(0, 8);
+  }, [profileState, heroTrack, cleanName]);
+
+  const albums = profileState.artist === cleanName ? profileState.albums : [];
 
   const playAll = (shuffled = false) => {
     if (!combinedTracks.length) return;
@@ -112,17 +204,19 @@ export function ArtistView({
 
       <section className="artist-hero-card">
         <div className="artist-hero-avatar">
-          {heroTrack ? (
-            <img src={getTrackCoverUrl(heroTrack)} alt={cleanName} />
+          {heroPortrait ? (
+            <img src={heroPortrait} alt={cleanName} />
           ) : (
             <Users size={38} />
           )}
         </div>
         <div className="artist-hero-copy">
-          <p className="overline">ARTIST HUB</p>
+          <p className="overline">
+            ARTIST HUB{fansBadge ? ` · ${fansBadge.toUpperCase()}` : ""}
+          </p>
           <h1>{cleanName}</h1>
           <p className="intro-description">
-            {combinedTracks.length} track{combinedTracks.length === 1 ? "" : "s"} ready to stream
+            {combinedTracks.length} verified track{combinedTracks.length === 1 ? "" : "s"} ready to stream
           </p>
           <div className="artist-hero-actions">
             <button
@@ -154,23 +248,76 @@ export function ArtistView({
         </div>
       </section>
 
+      {albums.length > 0 && (
+        <section className="artist-albums-section">
+          <div className="section-header">
+            <div>
+              <h2>
+                <Disc3 size={17} /> Releases &amp; Singles
+              </h2>
+              <p>Click any album or single to explore its tracks.</p>
+            </div>
+          </div>
+          <div className="artist-albums-grid">
+            {albums.map((album) => (
+              <button
+                key={album.id}
+                type="button"
+                className="artist-album-card"
+                onClick={() => onRunSearch?.(`${cleanName} ${album.title}`)}
+                title={`Search ${album.title} by ${cleanName}`}
+              >
+                <div className="artist-album-cover">
+                  {album.artworkUrl ? (
+                    <img src={album.artworkUrl} alt={album.title} loading="lazy" />
+                  ) : (
+                    <Disc3 size={24} />
+                  )}
+                  <span className="artist-album-play">
+                    <Play size={14} fill="currentColor" />
+                  </span>
+                </div>
+                <strong>{album.title}</strong>
+                <small>
+                  {album.releaseType}
+                  {album.year ? ` · ${album.year}` : ""}
+                </small>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {similarArtists.length > 0 && (
         <section className="artist-peers-section">
           <div className="section-header">
             <div>
-              <h2><Sparkles size={17} /> Similar Artists</h2>
-              <p>Jump straight into peer artists from the same scene.</p>
+              <h2>
+                <Sparkles size={17} /> Fans Also Like
+              </h2>
+              <p>Related artists discovered from {cleanName}&apos;s live music graph.</p>
             </div>
           </div>
-          <div className="artist-peers-row">
+          <div className="artist-peers-avatar-grid">
             {similarArtists.map((peer) => (
               <button
-                key={peer}
+                key={peer.name}
                 type="button"
-                className="artist-peer-pill"
-                onClick={() => onOpenArtist(peer)}
+                className="artist-peer-card"
+                onClick={() => onOpenArtist(peer.name)}
+                title={`Open ${peer.name}`}
               >
-                <Users size={13} /> {peer}
+                <span className="artist-peer-avatar">
+                  {peer.artworkUrl ? (
+                    <img src={peer.artworkUrl} alt={peer.name} loading="lazy" />
+                  ) : (
+                    <b>{peer.name.slice(0, 2).toUpperCase()}</b>
+                  )}
+                </span>
+                <span className="artist-peer-meta">
+                  <strong>{peer.name}</strong>
+                  <small>{peer.subtitle}</small>
+                </span>
               </button>
             ))}
           </div>
@@ -183,7 +330,7 @@ export function ArtistView({
             <h2>
               Top Tracks <span className="small-count">{combinedTracks.length}</span>
             </h2>
-            <p>Library favorites blended with YouTube Music songs.</p>
+            <p>Verified {cleanName} recordings blended with your saved favorites.</p>
           </div>
           {loading && (
             <span className="artist-loading-badge">
@@ -203,6 +350,7 @@ export function ArtistView({
               isPlayingCurrent={currentTrackVideoId === track.videoId}
               isPlaying={isPlaying}
               isSaved={isSaved(track)}
+              downloadStatus={getDownloadStatus?.(track)}
               onChoose={onChooseTrack}
               onPlayNext={onPlayNext}
               onAddToQueue={onAddToQueue}
@@ -210,6 +358,7 @@ export function ArtistView({
               onOpenAddToPlaylist={onOpenAddToPlaylist}
               onToggleFavorite={onToggleFavorite}
               onDownload={onDownload}
+              onOpenDetails={onOpenDetails}
               onOpenArtist={onOpenArtist}
             />
           ))}

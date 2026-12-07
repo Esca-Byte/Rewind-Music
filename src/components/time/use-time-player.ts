@@ -8,7 +8,12 @@ import {
   type RepeatMode,
   type SmartQueueModeId,
 } from "@/lib/time/smart-queue";
-import { resolveAudioStreamUrl, invalidateStreamCache, isTauriEnvironment } from "@/lib/tauri-audio";
+import {
+  resolveAudioStreamUrl,
+  prefetchAudioStreamUrl,
+  invalidateStreamCache,
+  isTauriEnvironment,
+} from "@/lib/tauri-audio";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   createAudioTransitionController,
@@ -36,11 +41,10 @@ export type AddToQueueResult = "added" | "promoted" | "already-playing" | "alrea
 
 const CROSSFADE_OPTIONS = [0, 2, 4, 6, 8] as const;
 const CROSSFADE_STORAGE_KEY = "rewind-crossfade-seconds";
-const AUTO_QUEUE_STORAGE_KEY = "rewind-auto-queue-enabled";
 const SMART_MODE_STORAGE_KEY = "rewind-smart-queue-mode";
 const SESSION_STORAGE_KEY = "rewind-playback-session-v1";
 const PRELOAD_LEAD_SECONDS = 12;
-const AUTO_QUEUE_REFILL_THRESHOLD = 5;
+const AUTO_QUEUE_REFILL_THRESHOLD = 6;
 
 function readCrossfadeSetting(): number {
   if (typeof window === "undefined") return 4;
@@ -49,16 +53,6 @@ function readCrossfadeSetting(): number {
     return CROSSFADE_OPTIONS.includes(value as (typeof CROSSFADE_OPTIONS)[number]) ? value : 4;
   } catch {
     return 4;
-  }
-}
-
-function readAutoQueueSetting(): boolean {
-  if (typeof window === "undefined") return true;
-  try {
-    const raw = window.localStorage.getItem(AUTO_QUEUE_STORAGE_KEY);
-    return raw === null ? true : raw === "true";
-  } catch {
-    return true;
   }
 }
 
@@ -139,7 +133,8 @@ export function useTimePlayer(
   const [track, setTrack] = useState(initial);
   const [queue, setQueue] = useState<TimeTrack[]>([initial]);
   const [autoQueuedKeyList, setAutoQueuedKeyList] = useState<string[]>([]);
-  const [autoQueueEnabled, setAutoQueueEnabledState] = useState<boolean>(readAutoQueueSetting);
+  // Echoic pattern: endless Auto-Queue is permanently enabled by default
+  const autoQueueEnabled = true;
   const [smartQueueMode, setSmartQueueModeState] = useState<SmartQueueModeId>(readSmartModeSetting);
   const [isRefillingAutoQueue, setIsRefillingAutoQueue] = useState(false);
 
@@ -283,6 +278,8 @@ export function useTimePlayer(
           setShuffle(parsed.shuffle);
           values.current.shuffle = parsed.shuffle;
         }
+        // Automatically ensure the evolving mix is ready right after restoring a session
+        void replenishRef.current?.();
       } catch {
         // Corrupted session snapshot is safely ignored
       }
@@ -340,14 +337,6 @@ export function useTimePlayer(
       /* optional */
     }
   }, [crossfadeSeconds]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(AUTO_QUEUE_STORAGE_KEY, String(autoQueueEnabled));
-    } catch {
-      /* optional */
-    }
-  }, [autoQueueEnabled]);
 
   useEffect(() => {
     try {
@@ -433,13 +422,16 @@ export function useTimePlayer(
         const localSrc = convertFileSrc(targetTrack.filePath);
         if (localSrc) return localSrc;
       } catch (err) {
-        console.warn("Failed to convert local file source, falling back to YouTube:", err);
+        console.warn("Failed to convert local file source, falling back to stream:", err);
       }
     }
     if (offlineOnly) {
       throw new Error("Offline mode is enabled. Download this song before playing it.");
     }
-    return resolveAudioStreamUrl(targetTrack.videoId);
+    return resolveAudioStreamUrl(targetTrack.videoId, {
+      title: targetTrack.title,
+      artist: targetTrack.artist,
+    });
   }, [offlineOnly]);
 
   const trimSessionMemory = useCallback(() => {
@@ -520,7 +512,10 @@ export function useTimePlayer(
     const mode = options?.modeOverride ?? current.smartQueueMode;
 
     if (!force && !current.autoQueueEnabled) return [];
-    if (!force && current.repeatMode !== "off") return [];
+    // Repeat-one replays the active track; repeat-all wraps multi-track playlists,
+    // but a single-track queue still auto-populates an evolving mix.
+    if (!force && current.repeatMode === "one") return [];
+    if (!force && current.repeatMode === "all" && current.queue.length > 1) return [];
 
     const activeTrack = current.track;
     if (!activeTrack) return [];
@@ -529,8 +524,15 @@ export function useTimePlayer(
     const remainingAhead = currentIndex >= 0
       ? current.queue.length - 1 - currentIndex
       : current.queue.length - 1;
+    const autoRemainingAhead = current.queue
+      .slice(Math.max(0, currentIndex + 1))
+      .filter((t) => current.autoQueuedIds.has(trackIdentityKey(t))).length;
 
-    if (!force && !replaceExistingAuto && remainingAhead >= AUTO_QUEUE_REFILL_THRESHOLD) {
+    const needsAutoBuffer =
+      remainingAhead < AUTO_QUEUE_REFILL_THRESHOLD ||
+      (autoRemainingAhead < 3 && remainingAhead < 24);
+
+    if (!force && !replaceExistingAuto && !needsAutoBuffer) {
       return [];
     }
     if (!force && !replaceExistingAuto && autoQueueInFlightRef.current) {
@@ -567,7 +569,7 @@ export function useTimePlayer(
     ]);
 
     try {
-      const fetched = await fetcher({
+      let fetched = await fetcher({
         seedTrack: anchorTail,
         evolvingSeeds: recentSeeds.slice(0, 2),
         mode,
@@ -579,7 +581,32 @@ export function useTimePlayer(
         return [];
       }
 
-      const added = appendAutoQueuedTracks(fetched, replaceExistingAuto);
+      let added = appendAutoQueuedTracks(fetched, replaceExistingAuto);
+
+      // Never-end guarantee: if long-session history exhausted exclusions, relax session memory
+      // (keeping only the active queue excluded) and fetch a fresh wave so playback never runs dry.
+      if (added.length === 0 && sessionAutoIdsRef.current.size > 0) {
+        const relaxedIds = new Set<string>(
+          baseForExclusion.flatMap((t) => [t.id, t.videoId, trackIdentityKey(t)].filter(Boolean))
+        );
+        const relaxedSigs = new Set<string>(baseForExclusion.map(songDeduplicationSignature));
+        sessionAutoIdsRef.current.clear();
+        sessionAutoSigsRef.current.clear();
+
+        fetched = await fetcher({
+          seedTrack: activeTrack,
+          evolvingSeeds: recentSeeds.slice(0, 2),
+          mode,
+          excludeIds: relaxedIds,
+          excludeSignatures: relaxedSigs,
+        });
+
+        if (reqEpoch !== autoQueueEpochRef.current) {
+          return [];
+        }
+        added = appendAutoQueuedTracks(fetched, replaceExistingAuto);
+      }
+
       if (options?.playFirstFetched && added.length > 0) {
         startRef.current?.(added[0], values.current.queue, 0, {
           recordHistory: true,
@@ -677,6 +704,16 @@ export function useTimePlayer(
         loggedTrackId.current = targetTrack.id;
         onListenRef.current(targetTrack);
       }
+      // Echoic instant-skip optimization: pre-warm the top 2 upcoming queue tracks immediately
+      const activeQ = values.current.queue;
+      const curIdx = activeQ.findIndex((t) => sameTrack(t, targetTrack));
+      if (curIdx >= 0) {
+        activeQ.slice(curIdx + 1, curIdx + 3).forEach((upcoming) => {
+          if (upcoming.videoId && !upcoming.filePath) {
+            prefetchAudioStreamUrl(upcoming.videoId, upcoming.title, upcoming.artist);
+          }
+        });
+      }
     }).catch((err: unknown) => {
       if (epoch !== operationEpochRef.current || audio !== audioRef.current) return;
       if (err instanceof DOMException && err.name === "AbortError") return;
@@ -708,6 +745,7 @@ export function useTimePlayer(
 
   const handleTrackFailure = useCallback((failedTrack: TimeTrack, reason: string) => {
     if (!sameTrack(values.current.track, failedTrack) || values.current.status === "paused") return;
+    const failedUrl = audioRef.current?.currentSrc || audioRef.current?.src || "";
     invalidateStreamCache(failedTrack.videoId);
     clearTimers();
     if (retryCountRef.current === 0) {
@@ -720,7 +758,12 @@ export function useTimePlayer(
           triggerAutoSkip(failedTrack, reason);
         }
       }, 12000);
-      void resolveAudioStreamUrl(failedTrack.videoId, true)
+      void resolveAudioStreamUrl(failedTrack.videoId, {
+        bypassCache: true,
+        title: failedTrack.title,
+        artist: failedTrack.artist,
+        failedUrl,
+      })
         .then((src) => {
           const audio = audioRef.current;
           if (audio && epoch === operationEpochRef.current && sameTrack(values.current.track, failedTrack)) {
@@ -753,11 +796,11 @@ export function useTimePlayer(
         if (current.repeatMode === "off" && current.autoQueueEnabled) {
           // Echoic endless skip-next: fetch a fresh wave and play immediately!
           void replenishRef.current?.({ force: true, playFirstFetched: true }).then((added) => {
-            if (!added.length && current.queue.length > 1) {
-              const first = current.queue[0];
-              if (first && !sameTrack(first, current.track)) {
-                startRef.current?.(first, current.queue, 0, { preserveAutoQueue: true });
-              }
+            if (added.length > 0) return;
+            const latestQueue = values.current.queue;
+            const first = latestQueue.find((candidate) => !sameTrack(candidate, values.current.track));
+            if (first) {
+              startRef.current?.(first, latestQueue, 0, { preserveAutoQueue: true });
             }
           });
           return;
@@ -1080,7 +1123,7 @@ export function useTimePlayer(
 
   const toggle = useCallback(async () => {
     const audio = audioRef.current;
-    if (values.current.status === "playing" && audio && !audio.paused) {
+    if (values.current.status === "playing" || (audio && !audio.paused)) {
       pause();
     } else {
       await play();
@@ -1095,7 +1138,8 @@ export function useTimePlayer(
       list!.every((item, idx) => sameTrack(item, existingQueue[idx]));
 
     if (sameTrack(values.current.track, nextTrack) && audioRef.current?.getAttribute("src") && values.current.status !== "error") {
-      if (list?.length && !isSameList) {
+      const isSingleActiveSeed = list?.length === 1 && sameTrack(list[0], nextTrack);
+      if (list?.length && !isSameList && !isSingleActiveSeed) {
         cancelTransitionWork(false);
         setQueue(list);
         values.current.queue = list;
@@ -1246,10 +1290,6 @@ export function useTimePlayer(
       values.current.smartQueueMode = modeOverride;
       setSmartQueueModeState(modeOverride);
     }
-    if (!values.current.autoQueueEnabled) {
-      values.current.autoQueueEnabled = true;
-      setAutoQueueEnabledState(true);
-    }
     if (values.current.repeatMode !== "off") {
       values.current.repeatMode = "off";
       setRepeatModeState("off");
@@ -1288,34 +1328,15 @@ export function useTimePlayer(
     }
   }, [play, setAutoQueuedSet, start]);
 
-  const setAutoQueueEnabled = useCallback((enabled: boolean) => {
-    values.current.autoQueueEnabled = enabled;
-    setAutoQueueEnabledState(enabled);
-    if (enabled) {
-      void replenishRef.current?.({ force: false });
-    } else {
-      // Cancel any in-flight refill and trim purely auto-queued tracks after current
-      autoQueueEpochRef.current += 1;
-      autoQueueInFlightRef.current = false;
-      setIsRefillingAutoQueue(false);
-      const current = values.current;
-      const activeIdx = Math.max(0, current.queue.findIndex((t) => sameTrack(t, current.track)));
-      const cleaned = current.queue.filter(
-        (t, idx) => idx <= activeIdx || !current.autoQueuedIds.has(trackIdentityKey(t))
-      );
-      values.current.queue = cleaned;
-      setQueue(cleaned);
-      setAutoQueuedSet(new Set());
-    }
-  }, [setAutoQueuedSet]);
+  const setAutoQueueEnabled = useCallback((_enabled: boolean) => {
+    // Auto-Queue is always enabled by design and cannot be turned off.
+    void _enabled;
+    void replenishRef.current?.({ force: false });
+  }, []);
 
   const setSmartQueueMode = useCallback((mode: SmartQueueModeId, refreshImmediately = true) => {
     values.current.smartQueueMode = mode;
     setSmartQueueModeState(mode);
-    if (!values.current.autoQueueEnabled) {
-      values.current.autoQueueEnabled = true;
-      setAutoQueueEnabledState(true);
-    }
     if (refreshImmediately) {
       void replenishRef.current?.({
         force: true,
@@ -1326,10 +1347,6 @@ export function useTimePlayer(
   }, []);
 
   const refreshAutoQueue = useCallback(() => {
-    if (!values.current.autoQueueEnabled) {
-      values.current.autoQueueEnabled = true;
-      setAutoQueueEnabledState(true);
-    }
     void replenishRef.current?.({
       force: true,
       replaceExistingAuto: true,
@@ -1457,13 +1474,16 @@ export function useTimePlayer(
     } else if (nextTrack) {
       startRef.current?.(nextTrack, values.current.queue, 0, { preserveAutoQueue: true });
     } else if (values.current.autoQueueEnabled && values.current.repeatMode === "off") {
-      // Queue ended with Auto-Queue ON: fetch a fresh wave and continue seamlessly
+      // Queue ended with Auto-Queue ON: fetch a fresh wave and continue seamlessly so playback never ends
       void replenishRef.current?.({ force: true, playFirstFetched: true }).then((added) => {
-        if (!added.length) {
-          setStatus("paused");
-          values.current.status = "paused";
-          setPosition(0);
-          values.current.position = 0;
+        if (added.length > 0) return;
+        const latestQueue = values.current.queue;
+        const fallback = latestQueue.find((candidate) => !sameTrack(candidate, values.current.track));
+        if (fallback) {
+          startRef.current?.(fallback, latestQueue, 0, { preserveAutoQueue: true });
+        } else if (audioRef.current) {
+          audioRef.current.currentTime = 0;
+          void audioRef.current.play().catch(() => {});
         }
       });
     } else {

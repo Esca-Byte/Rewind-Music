@@ -5,16 +5,17 @@ import type { SpotifyPlaylistResult, SpotifyTrackItem, MatchedYouTubeTrack } fro
 const streamUrlCache = new Map<string, { url: string; expires: number }>();
 const streamPrefetches = new Set<string>();
 const streamResolutions = new Map<string, Promise<string>>();
-const MAX_CONCURRENT_PREFETCHES = 2;
+// Higher safe concurrency now that streams resolve via 250ms direct HTTP instead of heavy subprocesses
+const MAX_CONCURRENT_PREFETCHES = 4;
 let activePrefetches = 0;
-const STREAM_CACHE_STORAGE_KEY = "rewind_audio_stream_cache_v1";
+const STREAM_CACHE_STORAGE_KEY = "rewind_audio_stream_cache_v2";
 const STREAM_CACHE_TTL = 40 * 60 * 1000;
 
 function readPersistedStream(videoId: string): { url: string; expires: number } | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = localStorage.getItem(STREAM_CACHE_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) as Record<string, { url?: string; expires?: number }> : {};
+    const parsed = raw ? (JSON.parse(raw) as Record<string, { url?: string; expires?: number }>) : {};
     const entry = parsed[videoId];
     if (entry?.url && typeof entry.expires === "number" && entry.expires > Date.now()) {
       return { url: entry.url, expires: entry.expires };
@@ -29,7 +30,7 @@ function persistStream(videoId: string, entry: { url: string; expires: number })
   if (typeof window === "undefined") return;
   try {
     const raw = localStorage.getItem(STREAM_CACHE_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) as Record<string, { url: string; expires: number }> : {};
+    const parsed = raw ? (JSON.parse(raw) as Record<string, { url: string; expires: number }>) : {};
     const activeEntries = Object.fromEntries(
       Object.entries(parsed).filter(([, value]) => value.expires > Date.now())
     );
@@ -46,7 +47,7 @@ function removePersistedStream(videoId: string) {
   if (typeof window === "undefined") return;
   try {
     const raw = localStorage.getItem(STREAM_CACHE_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) as Record<string, unknown> : {};
+    const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
     delete parsed[videoId];
     localStorage.setItem(STREAM_CACHE_STORAGE_KEY, JSON.stringify(parsed));
   } catch {
@@ -57,7 +58,8 @@ function removePersistedStream(videoId: string) {
 export function isTauriEnvironment(): boolean {
   return (
     typeof window !== "undefined" &&
-    (Boolean(isTauri && isTauri()) || Boolean((window as any).__TAURI_INTERNALS__))
+    (Boolean(isTauri && isTauri()) ||
+      Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__))
   );
 }
 
@@ -104,10 +106,25 @@ export function invalidateStreamCache(videoId: string): void {
   removePersistedStream(videoId);
 }
 
+export interface ResolveStreamOptions {
+  bypassCache?: boolean;
+  title?: string;
+  artist?: string;
+  failedUrl?: string;
+}
+
 /**
- * Resolves direct audio stream URL using the native Rust Tauri command.
+ * Resolves direct full-length audio stream URL using Echoic's zero-yt-dlp multi-provider Rust engine
+ * (Direct InnerTube ANDROID_VR / TESTSUITE / IOS -> Official JioSaavn 320kbps AAC -> Piped -> Self-Healing Alternate).
  */
-export async function resolveAudioStreamUrl(videoId: string, bypassCache = false): Promise<string> {
+export async function resolveAudioStreamUrl(
+  videoId: string,
+  bypassOrOptions: boolean | ResolveStreamOptions = false
+): Promise<string> {
+  const opts: ResolveStreamOptions =
+    typeof bypassOrOptions === "boolean" ? { bypassCache: bypassOrOptions } : bypassOrOptions;
+  const bypassCache = Boolean(opts.bypassCache);
+
   if (bypassCache) {
     streamUrlCache.delete(videoId);
   } else {
@@ -130,7 +147,12 @@ export async function resolveAudioStreamUrl(videoId: string, bypassCache = false
   const resolution = (async () => {
     if (isTauriEnvironment()) {
       try {
-        const directUrl = await invoke<string>("resolve_stream_url", { videoId });
+        const directUrl = await invoke<string>("resolve_stream_url", {
+          videoId,
+          title: opts.title || null,
+          artist: opts.artist || null,
+          excludeUrl: opts.failedUrl || null,
+        });
         if (directUrl && directUrl.startsWith("http")) {
           const entry = { url: directUrl, expires: Date.now() + STREAM_CACHE_TTL };
           streamUrlCache.set(videoId, entry);
@@ -138,16 +160,18 @@ export async function resolveAudioStreamUrl(videoId: string, bypassCache = false
           return directUrl;
         }
         throw new Error("No playable audio stream URL returned");
-      } catch (err: any) {
+      } catch (err: unknown) {
         streamUrlCache.delete(videoId);
         removePersistedStream(videoId);
+        const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "Failed to extract audio stream";
         console.error(`Native audio extraction failed for ${videoId}:`, err);
-        throw new Error(typeof err === "string" ? err : err?.message || "Failed to extract audio stream");
+        throw new Error(msg);
       }
     }
 
     throw new Error("Desktop audio streaming requires the Rewind desktop app.");
   })();
+
   streamResolutions.set(videoId, resolution);
   try {
     return await resolution;
@@ -156,14 +180,14 @@ export async function resolveAudioStreamUrl(videoId: string, bypassCache = false
   }
 }
 
-/** Starts stream extraction in the background with a strict concurrency cap so hover gliding never floods yt-dlp. */
-export function prefetchAudioStreamUrl(videoId: string): void {
+/** Proactively warms stream URLs in the background with a lightweight concurrency cap. */
+export function prefetchAudioStreamUrl(videoId: string, title?: string, artist?: string): void {
   if (!videoId || !isTauriEnvironment()) return;
   if (streamPrefetches.has(videoId) || streamUrlCache.has(videoId)) return;
   if (activePrefetches >= MAX_CONCURRENT_PREFETCHES) return;
   streamPrefetches.add(videoId);
   activePrefetches += 1;
-  void resolveAudioStreamUrl(videoId)
+  void resolveAudioStreamUrl(videoId, { title, artist })
     .catch(() => undefined)
     .finally(() => {
       streamPrefetches.delete(videoId);
@@ -172,7 +196,7 @@ export function prefetchAudioStreamUrl(videoId: string): void {
 }
 
 /**
- * Searches YouTube tracks via native Rust Tauri command.
+ * Searches music tracks via native Rust InnerTube + JioSaavn multi-provider search.
  */
 export async function searchTracks(query: string): Promise<TimeTrack[]> {
   if (!isTauriEnvironment()) return [];
@@ -182,6 +206,104 @@ export async function searchTracks(query: string): Promise<TimeTrack[]> {
     return results || [];
   } catch (err) {
     console.error("Native search error:", err);
+    return [];
+  }
+}
+
+/**
+ * Fetches live search autocomplete query suggestions while typing in the Topbar.
+ */
+export async function fetchSearchSuggestions(prefix: string): Promise<string[]> {
+  if (!isTauriEnvironment() || prefix.trim().length < 2) return [];
+  try {
+    const results = await invoke<string[]>("fetch_search_suggestions", { prefix });
+    return results || [];
+  } catch {
+    return [];
+  }
+}
+
+export interface ArtistPortraitResult {
+  name: string;
+  artworkUrl: string;
+  subtitle: string;
+}
+
+export interface ArtistAlbumRelease {
+  id: string;
+  title: string;
+  year: string;
+  artworkUrl: string;
+  releaseType: string;
+}
+
+export interface ArtistProfilePayload {
+  name: string;
+  artworkUrl: string;
+  fansSubtitle: string;
+  topTracks: TimeTrack[];
+  relatedArtists: ArtistPortraitResult[];
+  albums: ArtistAlbumRelease[];
+}
+
+/**
+ * Searches real artist names and portraits (via Deezer public API in Rust) for Taste Onboarding.
+ */
+export async function searchOnboardingArtists(query: string): Promise<ArtistPortraitResult[]> {
+  if (!isTauriEnvironment() || query.trim().length < 2) return [];
+  try {
+    const results = await invoke<ArtistPortraitResult[]>("search_onboarding_artists", { query });
+    return results || [];
+  } catch (err) {
+    console.warn("Onboarding artist search error:", err);
+    return [];
+  }
+}
+
+/**
+ * Fetches Echoic-style full Artist Hub profile: XL circular portrait, listener count,
+ * verified top tracks, Deezer related artists with avatars, and album/single discography.
+ */
+export async function fetchArtistProfileNative(artistName: string): Promise<ArtistProfilePayload | null> {
+  if (!isTauriEnvironment() || !artistName.trim()) return null;
+  try {
+    return await invoke<ArtistProfilePayload>("fetch_artist_profile_native", { artistName });
+  } catch (err) {
+    console.warn("Native artist profile error:", err);
+    return null;
+  }
+}
+
+/**
+ * Fetches dynamic related artists from Deezer's artist graph for the evolving Smart Queue.
+ */
+export async function fetchDeezerRelatedArtists(artistName: string): Promise<ArtistPortraitResult[]> {
+  if (!isTauriEnvironment() || artistName.trim().length < 2) return [];
+  try {
+    const results = await invoke<ArtistPortraitResult[]>("fetch_deezer_related_artists", { artistName });
+    return results || [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Fetches collaborative Song-to-Song radio recommendations from JioSaavn's language-aware `reco.getreco`.
+ */
+export async function fetchJioSaavnRecommendations(
+  title: string,
+  artist: string,
+  limit = 12
+): Promise<TimeTrack[]> {
+  if (!isTauriEnvironment() || !title.trim()) return [];
+  try {
+    const results = await invoke<TimeTrack[]>("fetch_jiosaavn_recommendations", {
+      title,
+      artist,
+      limit,
+    });
+    return results || [];
+  } catch {
     return [];
   }
 }
@@ -297,7 +419,7 @@ export async function deleteDownloadedTrack(filePath: string): Promise<boolean> 
 }
 
 /**
- * Downloads a track offline directly to Rewind Downloads.
+ * Downloads a track offline directly to Rewind Downloads via native Rust HTTP chunk streaming.
  */
 export async function downloadTrackOffline(track: {
   videoId: string;
@@ -325,9 +447,9 @@ export async function downloadTrackOffline(track: {
       cover: track.cover || null,
     });
     return { success: true, path: savedPath };
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Native download error:", err);
-    return { success: false, error: err?.message || String(err) };
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -415,8 +537,7 @@ export interface ImportedYouTubePlaylist {
 }
 
 /**
- * Imports a YouTube playlist by URL or playlist ID.
- * Uses native yt-dlp in Tauri desktop mode, or local API fallback in web mode.
+ * Imports a YouTube or YouTube Music playlist by URL or playlist ID via pure InnerTube browse.
  */
 export async function fetchYouTubePlaylist(urlOrId: string): Promise<ImportedYouTubePlaylist> {
   const trimmed = urlOrId.trim();
@@ -452,7 +573,7 @@ export async function fetchSpotifyPlaylist(urlOrId: string): Promise<SpotifyPlay
 }
 
 /**
- * Searches and matches a Spotify song to a playable YouTube track.
+ * Searches and matches a Spotify song to a playable audio track via fast InnerTube + JioSaavn scoring.
  */
 export async function matchTrackToYouTube(
   artist: string,
@@ -469,7 +590,7 @@ export async function matchTrackToYouTube(
 }
 
 /**
- * Batch matches Spotify songs to YouTube tracks.
+ * Batch matches Spotify songs to playable tracks in parallel.
  */
 export async function matchSpotifyTracksBatch(
   tracks: SpotifyTrackItem[]
@@ -480,5 +601,5 @@ export async function matchSpotifyTracksBatch(
     });
   }
 
-  throw new Error("Batch matching requires the Rewind desktop app.");
+  throw new Error("Batch track matching requires the Rewind desktop app.");
 }
