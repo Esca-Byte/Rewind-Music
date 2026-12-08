@@ -6907,3 +6907,162 @@ body:has(.mini-player-window) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ==========================================================================
+   WAVEFORM HOVER-TIMESTAMP SEEK BAR, WHEEL VOLUME & SMART AUTO-PLAYLISTS
+   ========================================================================== */
+
+.player-timeline-track-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  display: flex;
+  align-items: center;
+}
+
+.player-waveform-bars {
+  position: absolute;
+  inset: 2px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  pointer-events: none;
+}
+
+.player-waveform-bars i {
+  flex: 1 1 0;
+  min-width: 1.5px;
+  max-width: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 32%, transparent);
+  transition: background 0.12s ease, transform 0.14s ease;
+}
+
+.player-waveform-bars i.is-played {
+  background: var(--era-accent);
+}
+
+.player-waveform-bars i.is-hover-preview {
+  background: color-mix(in srgb, var(--era-accent) 62%, var(--ink));
+}
+
+.player-timeline-track-wrap:hover .player-waveform-bars i {
+  transform: scaleY(1.08);
+}
+
+.player-timeline-track-wrap input[type="range"] {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  background: transparent !important;
+  appearance: none;
+  cursor: pointer;
+}
+
+.player-timeline-track-wrap input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ink);
+  border: 2px solid var(--era-accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  opacity: 0;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.player-timeline-track-wrap:hover input[type="range"]::-webkit-slider-thumb,
+.player-timeline-track-wrap input[type="range"]:focus-visible::-webkit-slider-thumb {
+  opacity: 1;
+  transform: scale(1.1);
+}
+
+.player-timeline-track-wrap input[type="range"]::-moz-range-thumb {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ink);
+  border: 2px solid var(--era-accent);
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.player-timeline-track-wrap:hover input[type="range"]::-moz-range-thumb {
+  opacity: 1;
+}
+
+.player-hover-timestamp {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  z-index: 5;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--era-accent) 45%, var(--line));
+  background: var(--dialog-bg);
+  color: var(--ink);
+  font: 600 10px/1.1 var(--font-code), monospace;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.player-volume-pct {
+  min-width: 30px;
+  text-align: right;
+  font: 600 10px/1 var(--font-code), monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  opacity: 0.78;
+  user-select: none;
+}
+
+.player-volume:hover .player-volume-pct {
+  color: var(--era-accent);
+  opacity: 1;
+}
+
+@media (max-width: 1080px) {
+  .player-volume-pct {
+    display: none;
+  }
+}
+
+/* Smart Auto-Playlists badges & tabs */
+.home-mix-smart-badge {
+  position: absolute;
+  top: 9px;
+  left: 9px;
+  z-index: 2;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: rgba(8, 14, 18, 0.74);
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font: 700 8.5px/1.1 var(--font-code), monospace;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.smart-playlist-nav-card {
+  border-color: color-mix(in srgb, var(--era-accent) 30%, var(--line));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--era-accent) 9%, var(--surface-card)),
+    var(--surface-card)
+  );
+}
+
+.smart-playlist-nav-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--era-accent) !important;
+  font-weight: 600;
+}

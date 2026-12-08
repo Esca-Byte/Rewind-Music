@@ -18,6 +18,7 @@ export interface StudioEqState {
   gains: [number, number, number, number, number];
   bassBoost: number; // 0..100
   playbackSpeed: number; // 0.75..1.5
+  normalizeLoudness: boolean;
 }
 
 export const EQ_BAND_META: ReadonlyArray<{ id: string; frequency: number; label: string }> = [
@@ -89,6 +90,7 @@ export const DEFAULT_EQ_STATE: StudioEqState = {
   gains: [3, 1.5, 0, 2, 3.5],
   bassBoost: 25,
   playbackSpeed: 1,
+  normalizeLoudness: false,
 };
 
 export function readStoredEqState(): StudioEqState {
@@ -99,7 +101,13 @@ export function readStoredEqState(): StudioEqState {
     const parsed = JSON.parse(raw) as Partial<StudioEqState>;
     const gains =
       Array.isArray(parsed.gains) && parsed.gains.length === 5
-        ? (parsed.gains.map((g) => Math.max(-12, Math.min(12, Number(g) || 0))) as [number, number, number, number, number])
+        ? (parsed.gains.map((g) => Math.max(-12, Math.min(12, Number(g) || 0))) as [
+            number,
+            number,
+            number,
+            number,
+            number,
+          ])
         : DEFAULT_EQ_STATE.gains;
     const speed =
       typeof parsed.playbackSpeed === "number" &&
@@ -112,6 +120,7 @@ export function readStoredEqState(): StudioEqState {
       gains,
       bassBoost: Math.max(0, Math.min(100, Number(parsed.bassBoost) || 0)),
       playbackSpeed: speed,
+      normalizeLoudness: Boolean(parsed.normalizeLoudness),
     };
   } catch {
     return DEFAULT_EQ_STATE;
@@ -128,16 +137,23 @@ export function persistEqState(state: StudioEqState): void {
 }
 
 /**
- * Web Audio 5-Band Studio Equalizer + Bass Boost + Analyser controller.
- * Lazily binds HTMLAudioElements only when enabled so standard playback stays zero-overhead when off.
+ * Web Audio 5-Band Studio Equalizer + Bass Boost + Loudness Normalizer + Analyser controller.
+ * Lazily binds HTMLAudioElements only when EQ or Loudness Normalization is enabled so standard
+ * playback stays zero-overhead when bypassed.
  */
 export class StudioAudioEngine {
   private ctx: AudioContext | null = null;
   private filters: BiquadFilterNode[] = [];
   private bassNode: BiquadFilterNode | null = null;
+  private compressorNode: DynamicsCompressorNode | null = null;
+  private makeupGainNode: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
   private connectedElements = new WeakSet<HTMLAudioElement>();
   private state: StudioEqState = DEFAULT_EQ_STATE;
+
+  private isDspActive(st: StudioEqState = this.state): boolean {
+    return Boolean(st.enabled || st.normalizeLoudness);
+  }
 
   private ensureGraph(): boolean {
     if (typeof window === "undefined") return false;
@@ -147,13 +163,16 @@ export class StudioAudioEngine {
       }
       return true;
     }
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return false;
     try {
       const ctx = new AudioCtx();
       const filters = EQ_BAND_META.map((band, index) => {
         const node = ctx.createBiquadFilter();
-        node.type = index === 0 ? "lowshelf" : index === EQ_BAND_META.length - 1 ? "highshelf" : "peaking";
+        node.type =
+          index === 0 ? "lowshelf" : index === EQ_BAND_META.length - 1 ? "highshelf" : "peaking";
         node.frequency.value = band.frequency;
         node.Q.value = 1.1;
         node.gain.value = 0;
@@ -164,6 +183,17 @@ export class StudioAudioEngine {
       bassNode.frequency.value = 85;
       bassNode.gain.value = 0;
 
+      // Studio loudness normalizer: tames loud peaks while gently lifting quiet recordings
+      const compressorNode = ctx.createDynamicsCompressor();
+      compressorNode.threshold.value = 0;
+      compressorNode.knee.value = 24;
+      compressorNode.ratio.value = 1;
+      compressorNode.attack.value = 0.008;
+      compressorNode.release.value = 0.25;
+
+      const makeupGainNode = ctx.createGain();
+      makeupGainNode.gain.value = 1;
+
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 64;
       analyser.smoothingTimeConstant = 0.78;
@@ -172,12 +202,16 @@ export class StudioAudioEngine {
         filters[i].connect(filters[i + 1]);
       }
       filters[filters.length - 1].connect(bassNode);
-      bassNode.connect(analyser);
+      bassNode.connect(compressorNode);
+      compressorNode.connect(makeupGainNode);
+      makeupGainNode.connect(analyser);
       analyser.connect(ctx.destination);
 
       this.ctx = ctx;
       this.filters = filters;
       this.bassNode = bassNode;
+      this.compressorNode = compressorNode;
+      this.makeupGainNode = makeupGainNode;
       this.analyser = analyser;
       this.applyNodes();
       return true;
@@ -188,7 +222,7 @@ export class StudioAudioEngine {
 
   attachAudioElement(audio: HTMLAudioElement | null): void {
     if (!audio || this.connectedElements.has(audio)) return;
-    if (!this.state.enabled) return;
+    if (!this.isDspActive()) return;
     if (!this.ensureGraph() || !this.ctx || !this.filters.length) return;
     try {
       const source = this.ctx.createMediaElementSource(audio);
@@ -210,7 +244,7 @@ export class StudioAudioEngine {
         }
       }
     }
-    if (next.enabled) {
+    if (this.isDspActive(next)) {
       for (const el of elements) {
         this.attachAudioElement(el);
       }
@@ -227,10 +261,17 @@ export class StudioAudioEngine {
     });
     const bassGain = this.state.enabled ? (this.state.bassBoost / 100) * 8 : 0;
     this.bassNode.gain.setTargetAtTime(bassGain, now, 0.03);
+
+    if (this.compressorNode && this.makeupGainNode) {
+      const norm = this.state.normalizeLoudness;
+      this.compressorNode.threshold.setTargetAtTime(norm ? -18 : 0, now, 0.04);
+      this.compressorNode.ratio.setTargetAtTime(norm ? 4 : 1, now, 0.04);
+      this.makeupGainNode.gain.setTargetAtTime(norm ? 1.18 : 1, now, 0.04);
+    }
   }
 
   sampleLevels(bars = 7): number[] | null {
-    if (!this.analyser || !this.state.enabled) return null;
+    if (!this.analyser || !this.isDspActive()) return null;
     const data = new Uint8Array(this.analyser.frequencyBinCount);
     this.analyser.getByteFrequencyData(data);
     const hasSignal = data.some((v) => v > 4);

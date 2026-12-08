@@ -17,6 +17,7 @@ import {
   Infinity as InfinityIcon,
   SlidersHorizontal,
   Gauge,
+  Volume2,
 } from "lucide-react";
 import type { AppTheme, ThemeOption, View } from "@/types/music";
 import type { TasteProfile } from "@/lib/time/taste-onboarding";
@@ -115,6 +116,7 @@ interface SettingsViewProps {
   onSetBassBoost: (strength: number) => void;
   onApplyEqPreset: (presetName: string) => void;
   onSetPlaybackSpeed: (speed: number) => void;
+  onSetNormalizeLoudness: (enabled: boolean) => void;
   appUpdates: AppUpdatesState;
 }
 
@@ -132,6 +134,7 @@ export function SettingsView({
   onSetBassBoost,
   onApplyEqPreset,
   onSetPlaybackSpeed,
+  onSetNormalizeLoudness,
   appUpdates,
 }: SettingsViewProps) {
   const currentThemeObj = APP_THEMES.find((t) => t.id === currentTheme) || APP_THEMES[0];
@@ -245,6 +248,27 @@ export function SettingsView({
               <span>{seconds === 0 ? "Prebuffered transition; network may still buffer" : "Crossfade overlap"}</span>
             </button>
           ))}
+        </div>
+
+        <div className="update-settings-card smart-queue-settings-card">
+          <div className="update-settings-copy">
+            <strong>
+              <Volume2 size={14} style={{ display: "inline", verticalAlign: "-2px", marginRight: 6 }} />
+              Loudness Normalization
+            </strong>
+            <span>
+              Automatically balances quiet and loud masters across streams and offline tracks using smooth Web Audio dynamics leveling.
+            </span>
+          </div>
+          <button
+            type="button"
+            className={`settings-toggle ${eqState.normalizeLoudness ? "active" : ""}`}
+            onClick={() => onSetNormalizeLoudness(!eqState.normalizeLoudness)}
+            aria-pressed={eqState.normalizeLoudness}
+            aria-label="Enable Loudness Normalization"
+          >
+            <span />
+          </button>
         </div>
 
         <div className="update-settings-card smart-queue-settings-card">

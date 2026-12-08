@@ -118,10 +118,37 @@ export function PersistentPlayer({
   onCancelSleepTimer,
 }: PersistentPlayerProps) {
   const [sleepMenuOpen, setSleepMenuOpen] = React.useState(false);
+  const [hoverRatio, setHoverRatio] = React.useState<number | null>(null);
   const sleepTimerControlRef = React.useRef<HTMLDivElement>(null);
   const sleepClock = `${Math.floor(sleepTimerRemainingSeconds / 60)}:${String(
     sleepTimerRemainingSeconds % 60
   ).padStart(2, "0")}`;
+
+  const waveformBars = React.useMemo(() => {
+    const seedText = `${track?.videoId || ""}:${track?.id || ""}:${track?.title || "rewind"}`;
+    let hash = 2166136261;
+    for (let i = 0; i < seedText.length; i++) {
+      hash ^= seedText.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    const count = 38;
+    const bars: number[] = [];
+    for (let i = 0; i < count; i++) {
+      hash ^= i + 0x9e3779b9;
+      hash = Math.imul(hash, 2246822519);
+      const rand = ((hash >>> 0) % 1000) / 1000;
+      // Gentle envelope tapering slightly at intro/outro for an organic audio silhouette
+      const pos = i / (count - 1);
+      const envelope = Math.sin(pos * Math.PI) * 0.35 + 0.65;
+      const height = Math.max(0.24, Math.min(1, (0.3 + rand * 0.7) * envelope));
+      bars.push(Math.round(height * 100));
+    }
+    return bars;
+  }, [track?.id, track?.title, track?.videoId]);
+
+  const playedRatio = duration > 0 ? Math.min(1, Math.max(0, position / duration)) : 0;
+  const hoverSeconds = hoverRatio !== null && duration > 0 ? Math.round(hoverRatio * duration) : null;
+  const effectiveVolumePct = Math.round((muted ? 0 : volume) * 100);
 
   React.useEffect(() => {
     if (!sleepMenuOpen) return;
@@ -214,14 +241,14 @@ export function PersistentPlayer({
           </button>
           <button
             className="icon-button"
-            onClick={onPrevious}
+            onClick={() => onPrevious()}
             aria-label="Previous track"
           >
             <SkipBack size={19} fill="currentColor" />
           </button>
           <button
             className="main-play-button"
-            onClick={onTogglePlay}
+            onClick={() => onTogglePlay()}
              aria-label={playing ? "Pause playback" : "Play current track"}
           >
             {status === "loading" ? (
@@ -234,7 +261,7 @@ export function PersistentPlayer({
           </button>
           <button
             className="icon-button"
-            onClick={onNext}
+            onClick={() => onNext()}
             aria-label="Next track"
           >
             <SkipForward size={19} fill="currentColor" />
@@ -268,20 +295,64 @@ export function PersistentPlayer({
 
         <div className="player-timeline">
           <span>{clock(position)}</span>
-          <input
-            type="range"
-             aria-label="Seek through current track"
-            min={0}
-            max={duration || 1}
-            value={Math.min(position, duration || 1)}
-            disabled={!track}
-            onChange={(event) => onSeek(Number(event.target.value))}
-            style={
-              {
-                "--played": `${duration ? (position / duration) * 100 : 0}%`,
-              } as CSSProperties
-            }
-          />
+          <div
+            className="player-timeline-track-wrap"
+            onPointerMove={(event) => {
+              if (!duration) return;
+              const rect = event.currentTarget.getBoundingClientRect();
+              if (rect.width <= 0) return;
+              const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+              setHoverRatio(ratio);
+            }}
+            onPointerLeave={() => setHoverRatio(null)}
+          >
+            <div className="player-waveform-bars" aria-hidden="true">
+              {waveformBars.map((barHeight, idx) => {
+                const barPos = idx / Math.max(1, waveformBars.length - 1);
+                const isPlayed = barPos <= playedRatio;
+                const isHoverPreview =
+                  hoverRatio !== null &&
+                  ((barPos > playedRatio && barPos <= hoverRatio) ||
+                    (barPos <= playedRatio && barPos >= hoverRatio));
+                return (
+                  <i
+                    key={idx}
+                    className={
+                      isPlayed
+                        ? "is-played"
+                        : isHoverPreview
+                        ? "is-hover-preview"
+                        : ""
+                    }
+                    style={{ height: `${barHeight}%` }}
+                  />
+                );
+              })}
+            </div>
+            {hoverRatio !== null && hoverSeconds !== null && (
+              <span
+                className="player-hover-timestamp"
+                style={{ left: `${Math.min(93, Math.max(7, hoverRatio * 100))}%` }}
+                aria-hidden="true"
+              >
+                {clock(hoverSeconds)}
+              </span>
+            )}
+            <input
+              type="range"
+              aria-label="Seek through current track"
+              min={0}
+              max={duration || 1}
+              value={Math.min(position, duration || 1)}
+              disabled={!track}
+              onChange={(event) => onSeek(Number(event.target.value))}
+              style={
+                {
+                  "--played": `${playedRatio * 100}%`,
+                } as CSSProperties
+              }
+            />
+          </div>
           <span>{clock(duration)}</span>
         </div>
       </div>
@@ -414,7 +485,20 @@ export function PersistentPlayer({
             </div>
           )}
         </div>
-        <div className="player-volume">
+        <div
+          className="player-volume"
+          title={`Volume: ${effectiveVolumePct}% (scroll wheel to adjust)`}
+          onWheel={(event) => {
+            event.preventDefault();
+            const delta = event.deltaY < 0 ? 0.05 : -0.05;
+            const current = muted ? 0 : volume;
+            const nextVol = Math.min(1, Math.max(0, Math.round((current + delta) * 100) / 100));
+            if (nextVol > 0 && muted) {
+              onSetMuted(false);
+            }
+            onSetVolume(nextVol);
+          }}
+        >
           <button
             className="icon-button"
             onClick={() => onSetMuted(!muted)}
@@ -434,6 +518,9 @@ export function PersistentPlayer({
               onSetVolume(Number(event.target.value));
             }}
           />
+          <span className="player-volume-pct" aria-hidden="true">
+            {effectiveVolumePct}%
+          </span>
         </div>
       </div>
     </section>

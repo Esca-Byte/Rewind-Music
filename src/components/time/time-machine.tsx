@@ -7,12 +7,13 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Check, LoaderCircle, Rewind, WifiOff } from "lucide-react";
+import { Check, Rewind, WifiOff } from "lucide-react";
 
 import {
   playlists,
   type Playlist,
 } from "@/lib/time/playlists";
+import { buildSmartAutoPlaylists } from "@/lib/time/smart-playlists";
 import { isTimeTrack, type TimeTrack } from "@/lib/time/types";
 import { getSimilarTracks } from "@/lib/time/similar-tracks";
 import {
@@ -124,14 +125,6 @@ type CachedSpotifyPlaylist = {
   tagline: string;
   cover: string;
   tracks: CachedSpotifyTrack[];
-};
-
-type SpotifySyncState = {
-  active: boolean;
-  completed: number;
-  total: number;
-  current: string;
-  failed: number;
 };
 
 function readSpotifySyncCache(): Record<string, CachedSpotifyPlaylist> {
@@ -274,13 +267,6 @@ export function TimeMachine() {
     } catch {
       return [];
     }
-  });
-  const [spotifySync, setSpotifySync] = useState<SpotifySyncState>({
-    active: false,
-    completed: 0,
-    total: 0,
-    current: "",
-    failed: 0,
   });
 
   // Custom User Playlists
@@ -429,6 +415,26 @@ export function TimeMachine() {
   }, []);
 
 
+  const smartPlaylists = useMemo(
+    () =>
+      buildSmartAutoPlaylists({
+        favorites: library.favorites,
+        history: library.history,
+        downloadedSongs,
+        customPlaylists,
+        allTracks,
+        trackPlayCounts: listeningStats.stats.tracks,
+      }),
+    [
+      allTracks,
+      customPlaylists,
+      downloadedSongs,
+      library.favorites,
+      library.history,
+      listeningStats.stats.tracks,
+    ]
+  );
+
   const activePlaylist: ActivePlaylistDisplay = useMemo(() => {
     const custom = customPlaylists.find((p) => p.id === selectedPlaylistId);
     if (custom) {
@@ -457,9 +463,13 @@ export function TimeMachine() {
         isCustom: true,
       };
     }
+    const smart = smartPlaylists.find((p) => p.id === selectedPlaylistId);
+    if (smart) {
+      return { ...smart, isCustom: false };
+    }
     const curated = curatedPlaylists.find((playlist) => playlist.id === selectedPlaylistId) ?? curatedPlaylists[0];
     return { ...curated, isCustom: false };
-  }, [selectedPlaylistId, customPlaylists, curatedPlaylists]);
+  }, [selectedPlaylistId, customPlaylists, smartPlaylists, curatedPlaylists]);
 
   const recommendationPool = useMemo(() => {
     const offlineTracks: TimeTrack[] = downloadedSongs
@@ -599,87 +609,6 @@ export function TimeMachine() {
       .slice(0, 12)
       .map(({ track }) => track);
   }, [allTracks, library.favorites, library.history]);
-
-  const syncDefaultPlaylists = useCallback(async () => {
-    if (!isTauriEnvironment()) return;
-    const remotePlaylists = playlists.filter((playlist) => playlist.spotifyId);
-    if (!remotePlaylists.length) return;
-
-    const cache = readSpotifySyncCache();
-    setCuratedPlaylists((current) => current.map((playlist) => {
-      const cached = cache[playlist.id];
-      if (!cached?.tracks?.length) return playlist;
-      const tracks = cached.tracks.map((entry) => entry.track);
-      return {
-        ...playlist,
-        title: cached.title || playlist.title,
-        tagline: cached.tagline || playlist.tagline,
-        cover: cached.cover || playlist.cover,
-        tracks,
-        trackCount: tracks.length,
-        totalDuration: tracks.reduce((sum, track) => sum + (track.duration || 0), 0),
-      };
-    }));
-
-    setSpotifySync({ active: true, completed: 0, total: remotePlaylists.length, current: "Starting…", failed: 0 });
-    let completed = 0;
-    let failed = 0;
-
-    await Promise.all(remotePlaylists.map(async (playlist) => {
-      setSpotifySync((state) => ({ ...state, current: `Syncing ${playlist.title}…` }));
-      try {
-        const cachedBySourceId = new Map(
-          (cache[playlist.id]?.tracks || []).map((entry) => [entry.sourceId, entry.track])
-        );
-        const resolved = await resolveSpotifyPlaylist(playlist.spotifyId!, playlist.title, cachedBySourceId);
-        cache[playlist.id] = {
-          spotifyId: playlist.spotifyId!,
-          syncedAt: Date.now(),
-          title: resolved.source.title,
-          tagline: resolved.source.description || playlist.tagline,
-          cover: resolved.source.cover || playlist.cover,
-          tracks: resolved.cacheEntries,
-        };
-        writeSpotifySyncCache(cache);
-        setCuratedPlaylists((current) => current.map((item) => item.id === playlist.id
-          ? {
-              ...item,
-              title: resolved.source.title,
-              tagline: resolved.source.description || item.tagline,
-              cover: resolved.source.cover || item.cover,
-              trackCount: resolved.tracks.length,
-              totalDuration: resolved.tracks.reduce((sum, track) => sum + (track.duration || 0), 0),
-              tracks: resolved.tracks,
-            }
-          : item));
-      } catch (error) {
-        failed += 1;
-        console.warn(`Could not sync ${playlist.title}:`, error);
-      } finally {
-        completed += 1;
-        setSpotifySync((state) => ({
-          ...state,
-          completed,
-          failed,
-          current: completed < remotePlaylists.length ? state.current : "Sync complete",
-        }));
-      }
-    }));
-
-    setSpotifySync((state) => ({ ...state, active: false, current: failed ? "Sync finished with some unavailable playlists" : "Sync complete" }));
-    if (failed < remotePlaylists.length) {
-      notify(`Auto-sync complete · ${remotePlaylists.length - failed} playlist${remotePlaylists.length - failed === 1 ? "" : "s"} updated`);
-    } else {
-      notify("Spotify playlists could not be synced");
-    }
-  }, [notify]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void syncDefaultPlaylists();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [syncDefaultPlaylists]);
 
   useEffect(() => {
     try {
@@ -844,32 +773,93 @@ export function TimeMachine() {
     [customPlaylists, persistCustomPlaylists, notify]
   );
 
-  const handleRefreshPlaylist = useCallback(async (playlistId: string) => {
-    const custom = customPlaylists.find((item) => item.id === playlistId && item.spotifyId);
-    const curated = curatedPlaylists.find((item) => item.id === playlistId && item.spotifyId);
-    const sourceId = custom?.spotifyId || curated?.spotifyId;
-    if (!sourceId) return;
-    setRefreshingPlaylistId(playlistId);
-    try {
-      const resolved = await resolveSpotifyPlaylist(sourceId, custom?.tracks[0]?.genre || curated?.title || "Spotify Import");
-      if (!resolved) return;
-      if (custom) {
-        const updated = customPlaylists.map((item) => item.id === playlistId
-          ? { ...item, title: resolved.source.title, description: resolved.source.description || item.description, cover: resolved.source.cover || item.cover, tracks: resolved.tracks }
-          : item);
-        persistCustomPlaylists(updated);
-      } else {
-        setCuratedPlaylists((current) => current.map((item) => item.id === playlistId
-          ? { ...item, title: resolved.source.title, tagline: resolved.source.description || item.tagline, cover: resolved.source.cover || item.cover, trackCount: resolved.tracks.length, totalDuration: resolved.tracks.reduce((sum, track) => sum + track.duration, 0), tracks: resolved.tracks }
-          : item));
+  const refreshingIdsRef = useRef<Set<string>>(new Set());
+
+  const handleRefreshPlaylist = useCallback(
+    async (playlistId: string, autoPlayAfter?: { shuffle?: boolean }) => {
+      if (!isTauriEnvironment()) {
+        notify("Loading Spotify playlists requires the Rewind desktop app.");
+        return;
       }
-      notify(`Refreshed ${resolved.source.title} with ${resolved.tracks.length} playable tracks`);
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "Could not refresh this Spotify playlist.");
-    } finally {
-      setRefreshingPlaylistId(null);
-    }
-  }, [customPlaylists, curatedPlaylists, notify, persistCustomPlaylists]);
+      if (refreshingIdsRef.current.has(playlistId)) return;
+      const custom = customPlaylists.find((item) => item.id === playlistId && item.spotifyId);
+      const curated = curatedPlaylists.find((item) => item.id === playlistId && item.spotifyId);
+      const sourceId = custom?.spotifyId || curated?.spotifyId;
+      if (!sourceId) return;
+      refreshingIdsRef.current.add(playlistId);
+      setRefreshingPlaylistId(playlistId);
+      try {
+        const cache = readSpotifySyncCache();
+        const cachedBySourceId = new Map(
+          (cache[playlistId]?.tracks || []).map((entry) => [entry.sourceId, entry.track])
+        );
+        const resolved = await resolveSpotifyPlaylist(
+          sourceId,
+          custom?.tracks[0]?.genre || curated?.title || "Spotify Import",
+          cachedBySourceId
+        );
+        if (!resolved) return;
+        if (custom) {
+          const updated = customPlaylists.map((item) =>
+            item.id === playlistId
+              ? {
+                  ...item,
+                  title: resolved.source.title,
+                  description: resolved.source.description || item.description,
+                  cover: resolved.source.cover || item.cover,
+                  tracks: resolved.tracks,
+                }
+              : item
+          );
+          persistCustomPlaylists(updated);
+        } else {
+          cache[playlistId] = {
+            spotifyId: sourceId,
+            syncedAt: Date.now(),
+            title: resolved.source.title,
+            tagline: resolved.source.description || curated?.tagline || "",
+            cover: resolved.source.cover || curated?.cover || "",
+            tracks: resolved.cacheEntries,
+          };
+          writeSpotifySyncCache(cache);
+          setCuratedPlaylists((current) =>
+            current.map((item) =>
+              item.id === playlistId
+                ? {
+                    ...item,
+                    title: resolved.source.title,
+                    tagline: resolved.source.description || item.tagline,
+                    cover: resolved.source.cover || item.cover,
+                    trackCount: resolved.tracks.length,
+                    totalDuration: resolved.tracks.reduce((sum, track) => sum + (track.duration || 0), 0),
+                    tracks: resolved.tracks,
+                  }
+                : item
+            )
+          );
+        }
+        if (autoPlayAfter && resolved.tracks.length > 0) {
+          const list = autoPlayAfter.shuffle
+            ? [...resolved.tracks].sort(() => Math.random() - 0.5)
+            : resolved.tracks;
+          player.choose(list[0], list);
+          notify(
+            autoPlayAfter.shuffle
+              ? `Shuffling ${resolved.source.title} (${resolved.tracks.length} tracks)`
+              : `Playing ${resolved.source.title} (${resolved.tracks.length} tracks)`
+          );
+        } else {
+          notify(`Loaded ${resolved.source.title} (${resolved.tracks.length} playable tracks)`);
+        }
+      } catch (error) {
+        notify(error instanceof Error ? error.message : "Could not load this Spotify playlist.");
+      } finally {
+        refreshingIdsRef.current.delete(playlistId);
+        setRefreshingPlaylistId((curr) => (curr === playlistId ? null : curr));
+      }
+    },
+    [customPlaylists, curatedPlaylists, notify, persistCustomPlaylists, player]
+  );
 
   const handleDeletePlaylist = useCallback(
     (id: string) => {
@@ -943,8 +933,14 @@ export function TimeMachine() {
   );
 
   const playPlaylist = useCallback(
-    (pl: { title: string; tracks: TimeTrack[] }, shuffle = false) => {
-      if (!pl.tracks.length) return;
+    (pl: { id?: string; spotifyId?: string; title: string; tracks: TimeTrack[] }, shuffle = false) => {
+      if (!pl.tracks.length) {
+        if (pl.id && pl.spotifyId) {
+          notify(`Loading "${pl.title}" tracks…`);
+          void handleRefreshPlaylist(pl.id, { shuffle });
+        }
+        return;
+      }
       const list = shuffle
         ? [...pl.tracks].sort(() => Math.random() - 0.5)
         : pl.tracks;
@@ -955,7 +951,7 @@ export function TimeMachine() {
           : `Playing ${pl.title}`
       );
     },
-    [player, notify]
+    [handleRefreshPlaylist, player, notify]
   );
 
   const queuePlaylist = useCallback(
@@ -1066,12 +1062,23 @@ export function TimeMachine() {
     [navigate]
   );
 
-  const openPlaylist = useCallback(
+  const selectPlaylistOnDemand = useCallback(
     (id: string) => {
       setSelectedPlaylistId(id);
+      const targetCurated = curatedPlaylists.find((item) => item.id === id);
+      if (targetCurated?.spotifyId && targetCurated.tracks.length === 0) {
+        void handleRefreshPlaylist(id);
+      }
+    },
+    [curatedPlaylists, handleRefreshPlaylist]
+  );
+
+  const openPlaylist = useCallback(
+    (id: string) => {
+      selectPlaylistOnDemand(id);
       navigate("playlists");
     },
-    [navigate]
+    [navigate, selectPlaylistOnDemand]
   );
 
   const saveRecentSearch = useCallback((term: string) => {
@@ -1652,6 +1659,26 @@ export function TimeMachine() {
     const initTimer = window.setTimeout(() => {
       setToday(localDay(new Date()));
       try {
+        // Silently hydrate any previously cached Spotify playlist tracks from localStorage (zero network on startup)
+        const cachedSpotify = readSpotifySyncCache();
+        if (Object.keys(cachedSpotify).length > 0) {
+          setCuratedPlaylists((current) =>
+            current.map((playlist) => {
+              const cached = cachedSpotify[playlist.id];
+              if (!cached?.tracks?.length) return playlist;
+              const tracks = cached.tracks.map((entry) => entry.track);
+              return {
+                ...playlist,
+                title: cached.title || playlist.title,
+                tagline: cached.tagline || playlist.tagline,
+                cover: cached.cover || playlist.cover,
+                tracks,
+                trackCount: tracks.length,
+                totalDuration: tracks.reduce((sum, track) => sum + (track.duration || 0), 0),
+              };
+            })
+          );
+        }
         const saved = localStorage.getItem("rewind-downloaded-songs");
         if (saved) setDownloadedSongs(JSON.parse(saved));
         const savedPlaylists = localStorage.getItem("rewind-user-playlists");
@@ -1886,18 +1913,6 @@ export function TimeMachine() {
       <div className="rewind-workspace">
         <div className={`rewind-content-layout ${view === "explore" ? "has-home-rail" : ""}`}>
         <main className="rewind-main">
-          {spotifySync.active && (
-            <div className="playlist-sync-banner" role="status" aria-live="polite">
-              <LoaderCircle size={16} className="spinner" />
-              <div>
-                <strong>Auto-syncing playlists</strong>
-                <span>{spotifySync.current} · {spotifySync.completed}/{spotifySync.total} complete</span>
-              </div>
-              <div className="playlist-sync-progress" aria-hidden="true">
-                <i style={{ width: `${spotifySync.total ? (spotifySync.completed / spotifySync.total) * 100 : 0}%` }} />
-              </div>
-            </div>
-          )}
           {offlineMode && (
             <div className="offline-status-banner" role="status">
               <WifiOff size={15} />
@@ -1910,6 +1925,7 @@ export function TimeMachine() {
               allTracksCount={allTracks.length}
               allTracks={allTracks}
               curatedPlaylists={curatedPlaylists}
+              smartPlaylists={smartPlaylists}
               history={library.history}
               currentTrack={player.status !== "idle" ? player.track : undefined}
               personalizedTracks={personalizedTracks}
@@ -1953,12 +1969,13 @@ export function TimeMachine() {
               selectedPlaylistId={selectedPlaylistId}
               customPlaylists={customPlaylists}
               curatedPlaylists={curatedPlaylists}
+              smartPlaylists={smartPlaylists}
               currentTrackVideoId={player.track?.videoId}
               isPlaying={playing}
               isSaved={isSaved}
               getDownloadStatus={getTrackDownloadStatus}
               batchDownload={batchDownload}
-              onSelectPlaylist={setSelectedPlaylistId}
+              onSelectPlaylist={selectPlaylistOnDemand}
               onOpenNewPlaylistModal={() => setNewPlaylistOpen(true)}
               onPlayPlaylist={playPlaylist}
               onDeletePlaylist={handleDeletePlaylist}
@@ -2164,6 +2181,10 @@ export function TimeMachine() {
                 player.setPlaybackSpeed(speed);
                 notify(`Playback speed: ${speed}x`);
               }}
+              onSetNormalizeLoudness={(enabled) => {
+                player.setNormalizeLoudness(enabled);
+                notify(enabled ? "Loudness normalization enabled" : "Loudness normalization off");
+              }}
               appUpdates={appUpdates}
             />
           )}
@@ -2292,13 +2313,13 @@ export function TimeMachine() {
       {/* PURE HTML5 AUDIO ELEMENT */}
       <audio
         {...player.audioProps}
-        crossOrigin={player.eqState.enabled ? "anonymous" : undefined}
+        crossOrigin={player.eqState.enabled || player.eqState.normalizeLoudness ? "anonymous" : undefined}
         preload="auto"
         style={{ display: "none" }}
       />
       <audio
         {...player.transitionAudioProps}
-        crossOrigin={player.eqState.enabled ? "anonymous" : undefined}
+        crossOrigin={player.eqState.enabled || player.eqState.normalizeLoudness ? "anonymous" : undefined}
         preload="auto"
         style={{ display: "none" }}
       />

@@ -11,6 +11,7 @@ export interface ListeningStatsSnapshot {
   artists: Record<string, number>;
   genres: Record<string, number>;
   days: Record<string, number>;
+  tracks: Record<string, number>;
 }
 
 const EMPTY_STATS: ListeningStatsSnapshot = {
@@ -19,6 +20,7 @@ const EMPTY_STATS: ListeningStatsSnapshot = {
   artists: {},
   genres: {},
   days: {},
+  tracks: {},
 };
 
 function readStats(): ListeningStatsSnapshot {
@@ -31,6 +33,7 @@ function readStats(): ListeningStatsSnapshot {
       artists: parsed?.artists && typeof parsed.artists === "object" ? parsed.artists : {},
       genres: parsed?.genres && typeof parsed.genres === "object" ? parsed.genres : {},
       days: parsed?.days && typeof parsed.days === "object" ? parsed.days : {},
+      tracks: parsed?.tracks && typeof parsed.tracks === "object" ? parsed.tracks : {},
     };
   } catch {
     return EMPTY_STATS;
@@ -39,7 +42,9 @@ function readStats(): ListeningStatsSnapshot {
 
 function dayKey() {
   const date = new Date();
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(
+    date.getDate()
+  ).padStart(2, "0")}`;
 }
 
 export function useListeningStats() {
@@ -52,6 +57,13 @@ export function useListeningStats() {
 
   const record = useCallback((track: TimeTrack) => {
     setStats((previous) => {
+      const trackKey = track.videoId || track.id;
+      const nextTracks = trackKey
+        ? {
+            ...previous.tracks,
+            [trackKey]: (previous.tracks[trackKey] || 0) + 1,
+          }
+        : previous.tracks;
       const next: ListeningStatsSnapshot = {
         totalSeconds: previous.totalSeconds + Math.max(0, track.duration || 0),
         playCount: previous.playCount + 1,
@@ -67,6 +79,7 @@ export function useListeningStats() {
           ...previous.days,
           [dayKey()]: (previous.days[dayKey()] || 0) + 1,
         },
+        tracks: nextTracks,
       };
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(next));

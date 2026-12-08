@@ -33,6 +33,7 @@ interface ExploreViewProps {
   allTracksCount: number;
   allTracks: TimeTrack[];
   curatedPlaylists: Playlist[];
+  smartPlaylists?: Playlist[];
   history: Array<{ id: string; playedAt: number | string | Date; track: TimeTrack }>;
   currentTrack?: TimeTrack;
   personalizedTracks: TimeTrack[];
@@ -50,7 +51,7 @@ interface ExploreViewProps {
   onOpenTasteEditor: () => void;
   onNavigate: (view: View) => void;
   onOpenPlaylist: (id: string) => void;
-  onPlayPlaylist: (pl: { title: string; tracks: TimeTrack[] }, shuffle?: boolean) => void;
+  onPlayPlaylist: (pl: { id?: string; spotifyId?: string; title: string; tracks: TimeTrack[] }, shuffle?: boolean) => void;
   onAddPlaylistToQueue: (playlist: Playlist) => void;
   onChooseTrack: (track: TimeTrack, list: TimeTrack[]) => void;
   onPlayNext: (track: TimeTrack) => void;
@@ -73,12 +74,14 @@ type HomeMixCard = {
   cover: string;
   tracks: TimeTrack[];
   playlistId?: string;
+  badge?: string;
 };
 
 export function ExploreView({
   allTracksCount,
   allTracks,
   curatedPlaylists,
+  smartPlaylists = [],
   history,
   currentTrack,
   personalizedTracks,
@@ -296,15 +299,28 @@ export function ExploreView({
         ? getTrackCoverUrl(dailyTracks[0])
         : featured?.cover || "",
       tracks: dailyTracks,
+      badge: "DAILY MIX",
     },
-    ...curatedPlaylists.slice(0, 5).map((playlist) => ({
+    ...smartPlaylists.map((playlist) => ({
       id: playlist.id,
       title: playlist.title,
       description: playlist.tagline,
       cover: playlist.cover,
       tracks: playlist.tracks,
       playlistId: playlist.id,
+      badge: `AUTO MIX · ${playlist.trackCount}`,
     })),
+    ...curatedPlaylists
+      .filter((playlist) => playlist.trackCount > 0)
+      .slice(0, 3)
+      .map((playlist) => ({
+        id: playlist.id,
+        title: playlist.title,
+        description: playlist.tagline,
+        cover: playlist.cover,
+        tracks: playlist.tracks,
+        playlistId: playlist.id,
+      })),
   ];
   const trendingTracks = allTracks.slice(0, 6);
   const recentTracks = history.length
@@ -312,10 +328,25 @@ export function ExploreView({
     : allTracks.slice(0, 6);
   const playMixCard = (mix: HomeMixCard) => {
     if (mix.playlistId) {
-      onPlayPlaylist(curatedPlaylists.find((playlist) => playlist.id === mix.playlistId) || { title: mix.title, tracks: mix.tracks }, false);
-      return;
+      const smart = smartPlaylists.find((playlist) => playlist.id === mix.playlistId);
+      if (smart) {
+        onPlayPlaylist(smart, false);
+        return;
+      }
+      const curated = curatedPlaylists.find((playlist) => playlist.id === mix.playlistId);
+      if (curated) {
+        onPlayPlaylist(curated, false);
+        return;
+      }
     }
     onPlayPlaylist({ title: mix.title, tracks: mix.tracks }, false);
+  };
+  const openOrPlayMixCard = (mix: HomeMixCard) => {
+    if (mix.playlistId) {
+      onOpenPlaylist(mix.playlistId);
+      return;
+    }
+    playMixCard(mix);
   };
 
   return (
@@ -627,7 +658,7 @@ export function ExploreView({
         <div className="section-header home-shelf-header">
           <div>
             <h2>Made For You</h2>
-            <p>Playlists and mixes tailored to your taste.</p>
+            <p>Live auto-playlists and mixes tailored to your listening habits.</p>
           </div>
           <button className="text-link" onClick={() => onNavigate("playlists")}>See All <ArrowRight size={15} /></button>
         </div>
@@ -635,16 +666,20 @@ export function ExploreView({
           {mixCards.map((mix) => (
             <article
               key={mix.id}
-              className="home-mix-card"
+              className={`home-mix-card ${mix.badge ? "is-smart-mix-card" : ""}`}
               role="button"
               tabIndex={0}
-              onClick={() => playMixCard(mix)}
+              onClick={() => openOrPlayMixCard(mix)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") playMixCard(mix);
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  openOrPlayMixCard(mix);
+                }
               }}
             >
               <div className="home-mix-artwork">
                 <img src={mix.cover} alt="" loading="lazy" />
+                {mix.badge && <span className="home-mix-smart-badge">{mix.badge}</span>}
                 <button
                   type="button"
                   className="home-card-play"
@@ -802,7 +837,7 @@ export function ExploreView({
               </div>
               <div className="discover-playlist-info">
                 <span className="discover-playlist-badge">
-                  {pl.spotifyId && !pl.trackCount ? "Loading from Spotify" : `${pl.trackCount} songs`}
+                  {pl.spotifyId && !pl.trackCount ? "Spotify Mix · Click to load" : `${pl.trackCount} songs`}
                 </span>
                 <h3>{pl.title}</h3>
                 <p>{pl.tagline}</p>

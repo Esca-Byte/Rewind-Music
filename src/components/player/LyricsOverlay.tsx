@@ -231,13 +231,13 @@ export function LyricsOverlay({
               >
                 <Heart size={18} fill={isSaved ? "currentColor" : "none"} />
               </button>
-              <button type="button" className="icon-button" onClick={onPrevious} aria-label="Previous">
+              <button type="button" className="icon-button" onClick={() => onPrevious()} aria-label="Previous">
                 <SkipBack size={20} fill="currentColor" />
               </button>
-              <button type="button" className="main-play-button" onClick={onTogglePlay} aria-label={playing ? "Pause" : "Play"}>
+              <button type="button" className="main-play-button" onClick={() => onTogglePlay()} aria-label={playing ? "Pause" : "Play"}>
                 {playing ? <Pause size={21} fill="currentColor" /> : <Play size={21} fill="currentColor" />}
               </button>
-              <button type="button" className="icon-button" onClick={onNext} aria-label="Next">
+              <button type="button" className="icon-button" onClick={() => onNext()} aria-label="Next">
                 <SkipForward size={20} fill="currentColor" />
               </button>
               <button

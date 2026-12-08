@@ -161,6 +161,7 @@ export function useTimePlayer(
   const operationEpochRef = useRef(0);
   const autoQueueEpochRef = useRef(0);
   const autoQueueInFlightRef = useRef(false);
+  const autoQueuePromiseRef = useRef<Promise<TimeTrack[]> | null>(null);
   const retryCountRef = useRef(0);
   const pendingStartRef = useRef<{ track: TimeTrack; epoch: number } | null>(null);
   const loggedTrackId = useRef("");
@@ -394,7 +395,7 @@ export function useTimePlayer(
     if (audio) {
       primaryAudioRef.current = audio;
       audio.playbackRate = eqStateRef.current.playbackSpeed;
-      if (eqStateRef.current.enabled) {
+      if (eqStateRef.current.enabled || eqStateRef.current.normalizeLoudness) {
         eqEngine.attachAudioElement(audio);
       }
       if (!activeAudioRef.current) {
@@ -410,7 +411,7 @@ export function useTimePlayer(
     transitionAudioRef.current = audio;
     if (audio) {
       audio.playbackRate = eqStateRef.current.playbackSpeed;
-      if (eqStateRef.current.enabled) {
+      if (eqStateRef.current.enabled || eqStateRef.current.normalizeLoudness) {
         eqEngine.attachAudioElement(audio);
       }
     }
@@ -536,7 +537,7 @@ export function useTimePlayer(
       return [];
     }
     if (!force && !replaceExistingAuto && autoQueueInFlightRef.current) {
-      return [];
+      return autoQueuePromiseRef.current ?? [];
     }
 
     const reqEpoch = ++autoQueueEpochRef.current;
@@ -568,61 +569,67 @@ export function useTimePlayer(
       ...(replaceExistingAuto ? [] : Array.from(sessionAutoSigsRef.current)),
     ]);
 
-    try {
-      let fetched = await fetcher({
-        seedTrack: anchorTail,
-        evolvingSeeds: recentSeeds.slice(0, 2),
-        mode,
-        excludeIds,
-        excludeSignatures,
-      });
-
-      if (reqEpoch !== autoQueueEpochRef.current) {
-        return [];
-      }
-
-      let added = appendAutoQueuedTracks(fetched, replaceExistingAuto);
-
-      // Never-end guarantee: if long-session history exhausted exclusions, relax session memory
-      // (keeping only the active queue excluded) and fetch a fresh wave so playback never runs dry.
-      if (added.length === 0 && sessionAutoIdsRef.current.size > 0) {
-        const relaxedIds = new Set<string>(
-          baseForExclusion.flatMap((t) => [t.id, t.videoId, trackIdentityKey(t)].filter(Boolean))
-        );
-        const relaxedSigs = new Set<string>(baseForExclusion.map(songDeduplicationSignature));
-        sessionAutoIdsRef.current.clear();
-        sessionAutoSigsRef.current.clear();
-
-        fetched = await fetcher({
-          seedTrack: activeTrack,
+    const taskPromise = (async (): Promise<TimeTrack[]> => {
+      try {
+        let fetched = await fetcher({
+          seedTrack: anchorTail,
           evolvingSeeds: recentSeeds.slice(0, 2),
           mode,
-          excludeIds: relaxedIds,
-          excludeSignatures: relaxedSigs,
+          excludeIds,
+          excludeSignatures,
         });
 
         if (reqEpoch !== autoQueueEpochRef.current) {
           return [];
         }
-        added = appendAutoQueuedTracks(fetched, replaceExistingAuto);
-      }
 
-      if (options?.playFirstFetched && added.length > 0) {
-        startRef.current?.(added[0], values.current.queue, 0, {
-          recordHistory: true,
-          preserveAutoQueue: true,
-        });
+        let added = appendAutoQueuedTracks(fetched, replaceExistingAuto);
+
+        // Never-end guarantee: if long-session history exhausted exclusions, relax session memory
+        // (keeping only the active queue excluded) and fetch a fresh wave so playback never runs dry.
+        if (added.length === 0 && sessionAutoIdsRef.current.size > 0) {
+          const relaxedIds = new Set<string>(
+            baseForExclusion.flatMap((t) => [t.id, t.videoId, trackIdentityKey(t)].filter(Boolean))
+          );
+          const relaxedSigs = new Set<string>(baseForExclusion.map(songDeduplicationSignature));
+          sessionAutoIdsRef.current.clear();
+          sessionAutoSigsRef.current.clear();
+
+          fetched = await fetcher({
+            seedTrack: activeTrack,
+            evolvingSeeds: recentSeeds.slice(0, 2),
+            mode,
+            excludeIds: relaxedIds,
+            excludeSignatures: relaxedSigs,
+          });
+
+          if (reqEpoch !== autoQueueEpochRef.current) {
+            return [];
+          }
+          added = appendAutoQueuedTracks(fetched, replaceExistingAuto);
+        }
+
+        if (options?.playFirstFetched && added.length > 0) {
+          startRef.current?.(added[0], values.current.queue, 0, {
+            recordHistory: true,
+            preserveAutoQueue: true,
+          });
+        }
+        return added;
+      } catch (err) {
+        console.warn("[AutoQueue] Failed to fetch smart queue tracks:", err);
+        return [];
+      } finally {
+        if (reqEpoch === autoQueueEpochRef.current) {
+          autoQueueInFlightRef.current = false;
+          autoQueuePromiseRef.current = null;
+          setIsRefillingAutoQueue(false);
+        }
       }
-      return added;
-    } catch (err) {
-      console.warn("[AutoQueue] Failed to fetch smart queue tracks:", err);
-      return [];
-    } finally {
-      if (reqEpoch === autoQueueEpochRef.current) {
-        autoQueueInFlightRef.current = false;
-        setIsRefillingAutoQueue(false);
-      }
-    }
+    })();
+
+    autoQueuePromiseRef.current = taskPromise;
+    return taskPromise;
   }, [appendAutoQueuedTracks]);
 
   useEffect(() => {
@@ -671,7 +678,7 @@ export function useTimePlayer(
     } catch {
       /* ignore */
     }
-    if (eqStateRef.current.enabled) {
+    if (eqStateRef.current.enabled || eqStateRef.current.normalizeLoudness) {
       eqEngine.attachAudioElement(audio);
     }
     if (resume > 0 && Number.isFinite(resume)) {
@@ -784,44 +791,73 @@ export function useTimePlayer(
     handleTrackFailureRef.current = handleTrackFailure;
   }, [handleTrackFailure]);
 
-  const next = useCallback((direction = 1) => {
+  const next = useCallback((direction?: number | unknown) => {
     clearTimers();
+    // Guard against React SyntheticMouseEvent being passed directly via `onClick={onNext}`
+    const step = typeof direction === "number" && Number.isFinite(direction) ? direction : 1;
     const current = values.current;
     if (!current.queue.length) return;
     const currentIndex = current.queue.findIndex((candidate) => sameTrack(candidate, current.track));
 
-    if (direction > 0) {
-      // If at the end of the queue:
-      if (currentIndex < 0 || currentIndex >= current.queue.length - 1) {
-        if (current.repeatMode === "off" && current.autoQueueEnabled) {
-          // Echoic endless skip-next: fetch a fresh wave and play immediately!
-          void replenishRef.current?.({ force: true, playFirstFetched: true }).then((added) => {
-            if (added.length > 0) return;
-            const latestQueue = values.current.queue;
-            const first = latestQueue.find((candidate) => !sameTrack(candidate, values.current.track));
-            if (first) {
-              startRef.current?.(first, latestQueue, 0, { preserveAutoQueue: true });
-            }
-          });
-          return;
-        }
-        if (current.queue.length > 1) {
-          const wrapped = current.queue[0];
-          if (wrapped && !sameTrack(wrapped, current.track)) {
-            startRef.current?.(wrapped, current.queue, 0, { preserveAutoQueue: true });
-          }
+    if (step >= 0) {
+      // Strictly advance to the immediate next track in the existing queue if available
+      if (currentIndex >= 0 && currentIndex + 1 < current.queue.length) {
+        const candidate = current.queue[currentIndex + 1];
+        if (candidate && !sameTrack(candidate, current.track)) {
+          startRef.current?.(candidate, current.queue, 0, { preserveAutoQueue: true });
         }
         return;
       }
 
-      const candidate = current.queue[currentIndex + 1];
-      if (candidate && !sameTrack(candidate, current.track)) {
-        startRef.current?.(candidate, current.queue, 0, { preserveAutoQueue: true });
+      // If active track isn't found in queue array, step into the first non-current queue item
+      if (currentIndex < 0 && current.queue.length > 0) {
+        const firstQueued = current.queue.find((candidate) => !sameTrack(candidate, current.track));
+        if (firstQueued) {
+          startRef.current?.(firstQueued, current.queue, 0, { preserveAutoQueue: true });
+          return;
+        }
+      }
+
+      // At the tail of the queue:
+      if (current.repeatMode === "off" && current.autoQueueEnabled) {
+        // If an Auto-Queue refill is ALREADY in flight, await it and play the next slot seamlessly
+        // instead of aborting it or inserting a brand-new track at the top!
+        if (autoQueueInFlightRef.current && autoQueuePromiseRef.current) {
+          const activeBeforeWait = current.track;
+          void autoQueuePromiseRef.current.then(() => {
+            if (!sameTrack(values.current.track, activeBeforeWait)) return;
+            const latestQ = values.current.queue;
+            const idx = latestQ.findIndex((c) => sameTrack(c, activeBeforeWait));
+            const nextInLine = idx >= 0 ? latestQ[idx + 1] : latestQ.find((c) => !sameTrack(c, activeBeforeWait));
+            if (nextInLine) {
+              startRef.current?.(nextInLine, latestQ, 0, { preserveAutoQueue: true });
+            }
+          });
+          return;
+        }
+
+        // Otherwise fetch a fresh wave appended to the tail and advance into its first song
+        void replenishRef.current?.({ force: true, playFirstFetched: true }).then((added) => {
+          if (added.length > 0) return;
+          const latestQueue = values.current.queue;
+          const first = latestQueue.find((candidate) => !sameTrack(candidate, values.current.track));
+          if (first) {
+            startRef.current?.(first, latestQueue, 0, { preserveAutoQueue: true });
+          }
+        });
+        return;
+      }
+
+      if (current.queue.length > 1) {
+        const wrapped = current.queue[0];
+        if (wrapped && !sameTrack(wrapped, current.track)) {
+          startRef.current?.(wrapped, current.queue, 0, { preserveAutoQueue: true });
+        }
       }
       return;
     }
 
-    // Backwards direction
+    // Backwards direction (only when explicitly called with a negative number)
     const prevIndex = currentIndex > 0 ? currentIndex - 1 : current.queue.length - 1;
     const candidate = current.queue[prevIndex];
     if (candidate && !sameTrack(candidate, current.track)) {
@@ -1023,6 +1059,7 @@ export function useTimePlayer(
     if (!isNavigatingExisting) {
       autoQueueEpochRef.current += 1;
       autoQueueInFlightRef.current = false;
+      autoQueuePromiseRef.current = null;
       setIsRefillingAutoQueue(false);
       setAutoQueuedSet(new Set());
       if (!values.current.shuffle) {
@@ -1236,6 +1273,7 @@ export function useTimePlayer(
     cancelTransitionWork(false);
     autoQueueEpochRef.current += 1;
     autoQueueInFlightRef.current = false;
+    autoQueuePromiseRef.current = null;
     setIsRefillingAutoQueue(false);
     unshuffledQueueBackupRef.current = [];
     const singleQueue = [values.current.track];
@@ -1302,6 +1340,7 @@ export function useTimePlayer(
 
     autoQueueEpochRef.current += 1;
     autoQueueInFlightRef.current = false;
+    autoQueuePromiseRef.current = null;
     setIsRefillingAutoQueue(false);
     unshuffledQueueBackupRef.current = [];
     setAutoQueuedSet(new Set());
@@ -1618,6 +1657,10 @@ export function useTimePlayer(
     setEqStateInternal((prev) => ({ ...prev, playbackSpeed: clamped }));
   }, []);
 
+  const setNormalizeLoudness = useCallback((normalizeLoudness: boolean) => {
+    setEqStateInternal((prev) => ({ ...prev, normalizeLoudness }));
+  }, []);
+
   const sampleVisualizerLevels = useCallback((bars = 7) => eqEngine.sampleLevels(bars), [eqEngine]);
 
   const retry = useCallback(() => {
@@ -1696,6 +1739,7 @@ export function useTimePlayer(
     setBassBoost,
     applyEqPreset,
     setPlaybackSpeed,
+    setNormalizeLoudness,
     sampleVisualizerLevels,
     retry,
     audioProps,
@@ -1744,6 +1788,7 @@ export function useTimePlayer(
     setBassBoost,
     applyEqPreset,
     setPlaybackSpeed,
+    setNormalizeLoudness,
     sampleVisualizerLevels,
     retry,
     audioProps,

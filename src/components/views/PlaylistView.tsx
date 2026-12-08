@@ -41,6 +41,7 @@ interface PlaylistViewProps {
   selectedPlaylistId: string;
   customPlaylists: UserPlaylist[];
   curatedPlaylists: Playlist[];
+  smartPlaylists?: Playlist[];
   currentTrackVideoId?: string;
   isPlaying: boolean;
   isSaved: (track: TimeTrack) => boolean;
@@ -48,7 +49,7 @@ interface PlaylistViewProps {
   batchDownload: BatchDownloadProgress | null;
   onSelectPlaylist: (id: string) => void;
   onOpenNewPlaylistModal: () => void;
-  onPlayPlaylist: (pl: { title: string; tracks: TimeTrack[] }, shuffle?: boolean) => void;
+  onPlayPlaylist: (pl: { id?: string; spotifyId?: string; title: string; tracks: TimeTrack[] }, shuffle?: boolean) => void;
   onDeletePlaylist: (id: string) => void;
   onRenamePlaylist: (id: string, nextTitle: string) => void;
   onBatchDownloadPlaylist: (playlist: ActivePlaylistDisplay) => void;
@@ -75,6 +76,7 @@ export function PlaylistView({
   selectedPlaylistId,
   customPlaylists,
   curatedPlaylists,
+  smartPlaylists = [],
   currentTrackVideoId,
   isPlaying,
   isSaved,
@@ -165,6 +167,26 @@ export function PlaylistView({
       </div>
 
       <div className="playlist-tabs-row" role="tablist" aria-label="Playlists">
+        {smartPlaylists.map((pl) => (
+          <button
+            key={pl.id}
+            role="tab"
+            aria-selected={activePlaylist.id === pl.id}
+            className={`playlist-nav-card smart-playlist-nav-card ${activePlaylist.id === pl.id ? "active" : ""}`}
+            onClick={() => onSelectPlaylist(pl.id)}
+          >
+            <div className="playlist-nav-thumb">
+              <img src={pl.cover} alt={pl.title} />
+            </div>
+            <div className="playlist-nav-meta">
+              <strong>{pl.title}</strong>
+              <span className="smart-playlist-nav-sub">
+                <Sparkles size={11} /> Auto Mix · {pl.trackCount} songs
+              </span>
+            </div>
+          </button>
+        ))}
+
         {curatedPlaylists.map((pl) => (
           <button
             key={pl.id}
@@ -179,7 +201,9 @@ export function PlaylistView({
             <div className="playlist-nav-meta">
               <strong>{pl.title}</strong>
               <span>
-                {pl.trackCount} songs · {Math.round(pl.totalDuration / 60)} min
+                {pl.spotifyId && !pl.trackCount
+                  ? "Spotify Mix · Click to load"
+                  : `${pl.trackCount} songs · ${Math.round(pl.totalDuration / 60)} min`}
               </span>
             </div>
           </button>
@@ -249,7 +273,9 @@ export function PlaylistView({
         <div className="playlist-hero-artwork">
           <img src={activePlaylist.cover} alt={activePlaylist.title} />
           <span className="playlist-pill-tag">
-            {activePlaylist.url?.includes("spotify.com")
+            {activePlaylist.id.startsWith("smart-")
+              ? "SMART AUTO-PLAYLIST"
+              : activePlaylist.url?.includes("spotify.com")
               ? "SPOTIFY PLAYLIST"
               : activePlaylist.url?.includes("youtube.com")
               ? "YOUTUBE PLAYLIST"
@@ -402,6 +428,8 @@ export function PlaylistView({
             <p>
               {activePlaylist.tracks.length
                 ? "Click any song to play immediately, or right-click for quick actions."
+                : refreshingPlaylistId === activePlaylist.id
+                ? "Loading tracks from Spotify on demand…"
                 : "This playlist is currently empty."}
             </p>
           </div>
@@ -454,6 +482,23 @@ export function PlaylistView({
                 onRemoveFromPlaylist={(plId) => onRemoveTrackFromPlaylist(plId, originalIndex)}
               />
             ))}
+          </div>
+        ) : refreshingPlaylistId === activePlaylist.id ? (
+          <div className="empty-state custom-empty-state">
+            <LoaderCircle size={34} className="spinner" />
+            <h3>Loading {activePlaylist.title}…</h3>
+            <p>Matching playable audio streams for this playlist on demand.</p>
+          </div>
+        ) : activePlaylist.spotifyId ? (
+          <div className="empty-state custom-empty-state">
+            <ListMusic size={38} strokeWidth={1.3} />
+            <h3>Spotify mix ready to load</h3>
+            <p>
+              Tracks are loaded on demand so Rewind opens instantaneously without background startup syncing.
+            </p>
+            <button className="primary-button" onClick={() => onRefreshPlaylist(activePlaylist.id)}>
+              <RefreshCw size={15} /> Load Tracks Now
+            </button>
           </div>
         ) : (
           <div className="empty-state custom-empty-state">

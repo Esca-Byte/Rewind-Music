@@ -25,7 +25,7 @@ interface SidebarProps {
   favoritesCount: number;
   onNavigate: (view: View) => void;
   onOpenPlaylist: (id: string) => void;
-  onPlayPlaylist?: (pl: { title: string; tracks: TimeTrack[] }, shuffle?: boolean) => void;
+  onPlayPlaylist?: (pl: { id?: string; spotifyId?: string; title: string; tracks: TimeTrack[] }, shuffle?: boolean) => void;
   onOpenNewPlaylistModal: () => void;
 }
 
@@ -147,7 +147,7 @@ export function Sidebar({
             >
               <span className="sidebar-pl-dot" style={{ background: pl.accent }} />
               <span className="sidebar-pl-name">{pl.title}</span>
-              {onPlayPlaylist && pl.tracks.length > 0 ? (
+              {onPlayPlaylist && (pl.tracks.length > 0 || Boolean(pl.spotifyId)) ? (
                 <button
                   type="button"
                   className="sidebar-pl-quickplay"
@@ -161,7 +161,7 @@ export function Sidebar({
                   <Play size={10} fill="currentColor" />
                 </button>
               ) : null}
-              <small>{pl.trackCount}</small>
+              <small>{pl.spotifyId && !pl.trackCount ? "Mix" : pl.trackCount}</small>
             </div>
           ))}
         </div>
