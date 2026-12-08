@@ -23,6 +23,7 @@ interface SidebarProps {
   customPlaylists: UserPlaylist[];
   curatedPlaylists: Playlist[];
   favoritesCount: number;
+  updateAvailable?: boolean;
   onNavigate: (view: View) => void;
   onOpenPlaylist: (id: string) => void;
   onPlayPlaylist?: (pl: { id?: string; spotifyId?: string; title: string; tracks: TimeTrack[] }, shuffle?: boolean) => void;
@@ -45,6 +46,7 @@ export function Sidebar({
   customPlaylists,
   curatedPlaylists,
   favoritesCount,
+  updateAvailable = false,
   onNavigate,
   onOpenPlaylist,
   onPlayPlaylist,
@@ -72,6 +74,9 @@ export function Sidebar({
               )}
               {id === "playlists" && (
                 <b>{curatedPlaylists.length + customPlaylists.length}</b>
+              )}
+              {id === "settings" && updateAvailable && (
+                <b className="sidebar-update-pill" title="New app update available">NEW</b>
               )}
             </button>
           ))}

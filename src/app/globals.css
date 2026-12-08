@@ -7066,3 +7066,66 @@ body:has(.mini-player-window) {
   color: var(--era-accent) !important;
   font-weight: 600;
 }
+
+/* GitHub App Update Banner & Sidebar Pill */
+.app-update-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+  padding: 11px 15px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--era-accent) 42%, var(--line));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--era-accent) 13%, var(--surface-card)),
+    var(--surface-card)
+  );
+  color: var(--ink);
+  box-shadow: var(--card-shadow);
+}
+
+.app-update-banner > svg {
+  color: var(--era-accent);
+  flex: 0 0 auto;
+}
+
+.app-update-banner-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.app-update-banner-copy strong {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.app-update-banner-copy span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.app-update-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.update-available-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.sidebar-update-pill {
+  background: color-mix(in srgb, var(--era-accent) 20%, transparent) !important;
+  color: var(--era-accent) !important;
+  border: 1px solid color-mix(in srgb, var(--era-accent) 45%, transparent);
+  font-weight: 700 !important;
+  letter-spacing: 0.06em;
+}

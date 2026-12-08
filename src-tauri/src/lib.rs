@@ -3258,6 +3258,380 @@ async fn open_downloads_folder() -> Result<(), String> {
     .map_err(|e| format!("Open folder task error: {e}"))?
 }
 
+// ============================================================================
+// NATIVE GITHUB AUTO-UPDATE RELEASE CHECKER (Zero CORS / Rate-Limit Resilient)
+// ============================================================================
+
+const GITHUB_REPO_WEB_URL: &str = "https://github.com/Esca-Byte/Rewind-Music";
+const GITHUB_LATEST_API_URL: &str =
+    "https://api.github.com/repos/Esca-Byte/Rewind-Music/releases/latest";
+const GITHUB_RELEASES_LIST_API_URL: &str =
+    "https://api.github.com/repos/Esca-Byte/Rewind-Music/releases?per_page=10";
+const GITHUB_LATEST_HTML_URL: &str =
+    "https://github.com/Esca-Byte/Rewind-Music/releases/latest";
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+struct NativeReleaseAsset {
+    name: String,
+    browser_download_url: String,
+    size: u64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+struct NativeReleaseCheckResult {
+    current_version: String,
+    version: String,
+    tag_name: String,
+    name: String,
+    published_at: String,
+    body: String,
+    release_url: String,
+    installer: Option<NativeReleaseAsset>,
+    assets: Vec<NativeReleaseAsset>,
+}
+
+/// Extracts a clean multi-segment semantic version (e.g. "1.2.5") from release tags like
+/// "exe@1.2.5", "v1.3.0", "exe%401.2.6", or titles/filenames like "Rewind 2 Music Player 1.2.5 (x64)".
+/// Strictly requires at least `major.minor` so standalone numbers like "2" or "64" are never mistaken for versions.
+fn extract_semantic_version(candidates: &[&str]) -> Option<String> {
+    // Pass 1: prefer 3-or-4 segment semver (major.minor.patch[.build])
+    // Pass 2: allow 2-segment semver (major.minor)
+    for min_dots in [2usize, 1usize] {
+        for raw in candidates {
+            let decoded = raw
+                .replace("%40", "@")
+                .replace("%2B", "+")
+                .replace("%2D", "-");
+            let bytes = decoded.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i].is_ascii_digit() {
+                    // Ensure not preceded immediately by a digit or dot
+                    if i > 0 && (bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'.') {
+                        i += 1;
+                        continue;
+                    }
+                    let start = i;
+                    let mut dots = 0usize;
+                    let mut valid = true;
+                    let mut seg_len = 0usize;
+                    while i < bytes.len() {
+                        if bytes[i].is_ascii_digit() {
+                            seg_len += 1;
+                            i += 1;
+                        } else if bytes[i] == b'.' {
+                            if seg_len == 0 || dots >= 3 {
+                                valid = false;
+                                break;
+                            }
+                            dots += 1;
+                            seg_len = 0;
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if valid && seg_len > 0 && dots >= min_dots {
+                        return Some(decoded[start..i].to_string());
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_semver_parts(version: &str) -> Vec<u32> {
+    let clean = extract_semantic_version(&[version]).unwrap_or_else(|| version.trim().to_string());
+    clean
+        .split('.')
+        .map(|part| part.parse::<u32>().unwrap_or(0))
+        .collect()
+}
+
+#[cfg(test)]
+fn is_newer_semver(latest: &str, current: &str) -> bool {
+    let left = parse_semver_parts(latest);
+    let right = parse_semver_parts(current);
+    let len = left.len().max(right.len());
+    for idx in 0..len {
+        let l = left.get(idx).copied().unwrap_or(0);
+        let r = right.get(idx).copied().unwrap_or(0);
+        if l != r {
+            return l > r;
+        }
+    }
+    false
+}
+
+fn pick_preferred_installer(assets: &[NativeReleaseAsset]) -> Option<NativeReleaseAsset> {
+    assets
+        .iter()
+        .find(|a| a.name.to_ascii_lowercase().ends_with("setup.exe"))
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
+        })
+        .or_else(|| {
+            assets.iter().find(|a| {
+                let lower = a.name.to_ascii_lowercase();
+                lower.ends_with(".msi") || lower.ends_with(".dmg") || lower.ends_with(".appimage")
+            })
+        })
+        .cloned()
+}
+
+fn parse_github_release_json(
+    value: &serde_json::Value,
+    current_version: &str,
+) -> Option<NativeReleaseCheckResult> {
+    if value.get("draft").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    let tag_name = value
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let raw_name = value
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let published_at = value
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let body = value
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let release_url = value
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("{GITHUB_REPO_WEB_URL}/releases"));
+
+    let assets: Vec<NativeReleaseAsset> = value
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let name = item.get("name")?.as_str()?.trim().to_string();
+                    let url = item
+                        .get("browser_download_url")?
+                        .as_str()?
+                        .trim()
+                        .to_string();
+                    if name.is_empty() || url.is_empty() {
+                        return None;
+                    }
+                    let size = item.get("size").and_then(|s| s.as_u64()).unwrap_or(0);
+                    Some(NativeReleaseAsset {
+                        name,
+                        browser_download_url: url,
+                        size,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let installer = pick_preferred_installer(&assets);
+    let installer_name = installer
+        .as_ref()
+        .map(|a| a.name.as_str())
+        .unwrap_or("");
+    let version = extract_semantic_version(&[&tag_name, &raw_name, installer_name])?;
+    let display_name = if !raw_name.is_empty() {
+        raw_name
+    } else if !tag_name.is_empty() {
+        format!("Rewind Music {version}")
+    } else {
+        "Rewind Update".to_string()
+    };
+
+    Some(NativeReleaseCheckResult {
+        current_version: current_version.to_string(),
+        version,
+        tag_name,
+        name: display_name,
+        published_at,
+        body,
+        release_url,
+        installer,
+        assets,
+    })
+}
+
+fn check_github_update_sync() -> Result<NativeReleaseCheckResult, String> {
+    let current_version = env!("CARGO_PKG_VERSION").to_string();
+    let user_agent = format!("Rewind-Music-Player/{current_version}");
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(7))
+        .timeout_read(std::time::Duration::from_secs(10))
+        .user_agent(&user_agent)
+        .build();
+
+    // 1. Primary: GitHub REST API /releases/latest
+    match agent
+        .get(GITHUB_LATEST_API_URL)
+        .set("Accept", "application/vnd.github+json")
+        .set("X-GitHub-Api-Version", "2022-11-28")
+        .call()
+    {
+        Ok(resp) => {
+            if let Ok(text) = resp.into_string() {
+                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if let Some(parsed) = parse_github_release_json(&json, &current_version) {
+                        return Ok(parsed);
+                    }
+                }
+            }
+        }
+        Err(ureq::Error::Status(404, _)) => {
+            // Repo may only have prereleases or non-latest tags; inspect /releases list
+            if let Ok(list_resp) = agent
+                .get(GITHUB_RELEASES_LIST_API_URL)
+                .set("Accept", "application/vnd.github+json")
+                .set("X-GitHub-Api-Version", "2022-11-28")
+                .call()
+            {
+                if let Ok(text) = list_resp.into_string() {
+                    if let Ok(serde_json::Value::Array(items)) =
+                        serde_json::from_str::<serde_json::Value>(&text)
+                    {
+                        let best = items
+                            .iter()
+                            .filter_map(|item| parse_github_release_json(item, &current_version))
+                            .max_by(|a, b| {
+                                let pa = parse_semver_parts(&a.version);
+                                let pb = parse_semver_parts(&b.version);
+                                pa.cmp(&pb)
+                            });
+                        if let Some(found) = best {
+                            return Ok(found);
+                        }
+                    }
+                }
+            }
+        }
+        Err(_) => {
+            // Fall through to HTML redirect fallback (handles 403 API rate limit cleanly)
+        }
+    }
+
+    // 2. Fallback: GitHub Web `/releases/latest` HTTP redirect (not subject to 60/hr REST API rate limit)
+    let html_resp = agent
+        .get(GITHUB_LATEST_HTML_URL)
+        .set("Accept", "text/html,application/xhtml+xml")
+        .call()
+        .map_err(|e| format!("Could not reach GitHub Releases ({e})"))?;
+
+    let final_url = html_resp.get_url().to_string();
+    if let Some((_, raw_tag_segment)) = final_url.rsplit_once("/releases/tag/") {
+        let clean_segment = raw_tag_segment
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(raw_tag_segment)
+            .trim();
+        let decoded_tag = clean_segment.replace("%40", "@");
+        if let Some(version) = extract_semantic_version(&[&decoded_tag, clean_segment]) {
+            let predicted_installer_name =
+                format!("Rewind.Music.Player_{version}_x64-setup.exe");
+            let encoded_tag = decoded_tag.replace('@', "%40");
+            let predicted_url = format!(
+                "{GITHUB_REPO_WEB_URL}/releases/download/{encoded_tag}/{predicted_installer_name}"
+            );
+            // Verify if the standard NSIS installer asset exists via lightweight HEAD check
+            let installer = match agent.head(&predicted_url).call() {
+                Ok(head_resp) if head_resp.status() >= 200 && head_resp.status() < 400 => {
+                    let size = head_resp
+                        .header("Content-Length")
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    Some(NativeReleaseAsset {
+                        name: predicted_installer_name,
+                        browser_download_url: predicted_url,
+                        size,
+                    })
+                }
+                _ => None,
+            };
+            let assets = installer.iter().cloned().collect();
+            return Ok(NativeReleaseCheckResult {
+                current_version,
+                name: format!("Rewind Music {version}"),
+                version,
+                tag_name: decoded_tag,
+                published_at: String::new(),
+                body: String::new(),
+                release_url: final_url,
+                installer,
+                assets,
+            });
+        }
+    }
+
+    Err("No published versioned release was found on GitHub.".to_string())
+}
+
+#[tauri::command]
+async fn check_github_update() -> Result<NativeReleaseCheckResult, String> {
+    tauri::async_runtime::spawn_blocking(check_github_update_sync)
+        .await
+        .map_err(|e| format!("Update check task error: {e}"))?
+}
+
+#[tauri::command]
+async fn open_external_release_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim().to_string();
+    let allowed = trimmed.starts_with("https://github.com/Esca-Byte/Rewind-Music")
+        || trimmed.starts_with("https://objects.githubusercontent.com/")
+        || trimmed.starts_with("https://release-assets.githubusercontent.com/");
+    if !allowed {
+        return Err("Blocked external URL outside official Rewind GitHub repository.".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
+            std::process::Command::new("rundll32.exe")
+                .args(["url.dll,FileProtocolHandler", &trimmed])
+                .spawn()
+                .map_err(|e| format!("Failed to open browser: {e}"))?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("open")
+                .arg(&trimmed)
+                .spawn()
+                .map_err(|e| format!("Failed to open browser: {e}"))?;
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            std::process::Command::new("xdg-open")
+                .arg(&trimmed)
+                .spawn()
+                .map_err(|e| format!("Failed to open browser: {e}"))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Open URL task error: {e}"))?
+}
+
 #[tauri::command]
 fn app_show_mini_player(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(mini) = app.get_webview_window("mini") {
@@ -3329,6 +3703,8 @@ pub fn run() {
             delete_downloaded_track,
             get_downloads_folder,
             open_downloads_folder,
+            check_github_update,
+            open_external_release_url,
             app_show_mini_player,
             app_restore_main_window,
             app_minimize_window,
@@ -3524,5 +3900,31 @@ mod echoic_audio_engine_tests {
             extract_youtube_playlist_id("VLPL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i"),
             Some("PL4fGSI1pDJn6puJdseH2Rt9sMvt9E2M4i".to_string())
         );
+    }
+
+    #[test]
+    fn github_release_semver_extractor_handles_exe_at_tags_and_ignores_arch_numbers() {
+        assert_eq!(
+            extract_semantic_version(&["exe@1.2.5", "Rewind Music 1.2.5"]),
+            Some("1.2.5".to_string())
+        );
+        assert_eq!(
+            extract_semantic_version(&["exe%401.3.0"]),
+            Some("1.3.0".to_string())
+        );
+        // Historical tag "exe" with version only in release title
+        assert_eq!(
+            extract_semantic_version(&["exe", "Rewind Music 1.0.1"]),
+            Some("1.0.1".to_string())
+        );
+        // Must never mistake "2" or "64" for major version
+        assert_eq!(
+            extract_semantic_version(&["win64", "Rewind 2 Music Player (x64) v1.2.6"]),
+            Some("1.2.6".to_string())
+        );
+        assert!(!is_newer_semver("exe@1.2.5", "1.2.5"));
+        assert!(is_newer_semver("exe@1.2.6", "1.2.5"));
+        assert!(is_newer_semver("v1.3.0", "1.2.9"));
+        assert!(!is_newer_semver("exe@1.2.4", "1.2.5"));
     }
 }

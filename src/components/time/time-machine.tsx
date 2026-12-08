@@ -7,7 +7,9 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Check, Rewind, WifiOff } from "lucide-react";
+import { Check, DownloadCloud, Rewind, WifiOff, X } from "lucide-react";
+
+import { openUpdateDownload } from "@/lib/app-updates";
 
 import {
   playlists,
@@ -1903,6 +1905,7 @@ export function TimeMachine() {
         customPlaylists={customPlaylists}
         curatedPlaylists={curatedPlaylists}
         favoritesCount={library.favorites.length}
+        updateAvailable={appUpdates.status === "available"}
         onNavigate={navigate}
         onOpenPlaylist={openPlaylist}
         onPlayPlaylist={playPlaylist}
@@ -1913,6 +1916,50 @@ export function TimeMachine() {
       <div className="rewind-workspace">
         <div className={`rewind-content-layout ${view === "explore" ? "has-home-rail" : ""}`}>
         <main className="rewind-main">
+          {appUpdates.bannerVisible && appUpdates.latestRelease && (
+            <div className="app-update-banner" role="status" aria-live="polite">
+              <DownloadCloud size={17} />
+              <div className="app-update-banner-copy">
+                <strong>New update available · v{appUpdates.latestRelease.version}</strong>
+                <span>
+                  {appUpdates.latestRelease.name} is ready on GitHub Releases (installed: v{appUpdates.currentVersion}).
+                </span>
+              </div>
+              <div className="app-update-banner-actions">
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() =>
+                    void openUpdateDownload(
+                      appUpdates.latestRelease?.installer?.browserDownloadUrl ||
+                        appUpdates.latestRelease?.releaseUrl ||
+                        ""
+                    )
+                  }
+                >
+                  Download
+                </button>
+                {view !== "settings" && (
+                  <button
+                    type="button"
+                    className="quiet-button"
+                    onClick={() => navigate("settings")}
+                  >
+                    Details
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon-button"
+                  onClick={appUpdates.dismissBanner}
+                  aria-label="Dismiss update notification"
+                  title="Dismiss for this session"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+          )}
           {offlineMode && (
             <div className="offline-status-banner" role="status">
               <WifiOff size={15} />

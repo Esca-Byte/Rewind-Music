@@ -28,7 +28,12 @@ import {
   type StudioEqState,
 } from "@/lib/audio-eq";
 import { openDownloadsFolder } from "@/lib/tauri-audio";
-import { CURRENT_APP_VERSION, openUpdateDownload } from "@/lib/app-updates";
+import {
+  CURRENT_APP_VERSION,
+  UPDATE_REPOSITORY_URL,
+  formatReleaseAssetSize,
+  openUpdateDownload,
+} from "@/lib/app-updates";
 import type { AppUpdatesState } from "@/components/time/use-app-updates";
 
 function GithubIcon({ size = 20, className = "" }: { size?: number; className?: string }) {
@@ -405,13 +410,24 @@ export function SettingsView({
             <p>Check GitHub Releases for new Rewind desktop builds and download them when ready.</p>
           </div>
           <span className={`update-status-pill ${appUpdates.status}`}>
-            {appUpdates.status === "checking" ? "Checking…" : appUpdates.status === "available" ? "Update available" : appUpdates.status === "up-to-date" ? "Up to date" : `v${appUpdates.currentVersion}`}
+            {appUpdates.status === "checking"
+              ? "Checking…"
+              : appUpdates.status === "available" && appUpdates.latestRelease
+              ? `v${appUpdates.latestRelease.version} available`
+              : appUpdates.status === "up-to-date"
+              ? `Up to date · v${appUpdates.currentVersion}`
+              : `v${appUpdates.currentVersion}`}
           </span>
         </div>
         <div className="update-settings-card">
           <div className="update-settings-copy">
             <strong>Automatically check for updates</strong>
-            <span>Rewind checks GitHub when the app opens. Your music and library data stay local.</span>
+            <span>
+              Rewind checks GitHub when the app opens. Your music and library data stay local.
+              {appUpdates.status === "up-to-date" && appUpdates.latestRelease
+                ? ` Latest GitHub release: v${appUpdates.latestRelease.version}.`
+                : ""}
+            </span>
           </div>
           <button
             type="button"
@@ -435,16 +451,38 @@ export function SettingsView({
         {appUpdates.status === "available" && appUpdates.latestRelease && (
           <div className="update-available-card">
             <div>
-              <strong>{appUpdates.latestRelease.name}</strong>
-              <span>Version {appUpdates.latestRelease.version} is ready on GitHub Releases.</span>
+              <strong>
+                {appUpdates.latestRelease.name} (v{appUpdates.currentVersion} &rarr; v{appUpdates.latestRelease.version})
+              </strong>
+              <span>
+                Ready on GitHub Releases
+                {appUpdates.latestRelease.installer?.size
+                  ? ` · Installer (${formatReleaseAssetSize(appUpdates.latestRelease.installer.size)})`
+                  : "."}
+              </span>
             </div>
-            <button
-              type="button"
-              className="primary-button"
-              onClick={() => void openUpdateDownload(appUpdates.latestRelease?.installer?.browserDownloadUrl || appUpdates.latestRelease?.releaseUrl || "")}
-            >
-              <Download size={14} /> Download
-            </button>
+            <div className="update-available-actions">
+              <button
+                type="button"
+                className="quiet-button"
+                onClick={() => void openUpdateDownload(appUpdates.latestRelease?.releaseUrl || "")}
+              >
+                Release Notes <ExternalLink size={12} />
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() =>
+                  void openUpdateDownload(
+                    appUpdates.latestRelease?.installer?.browserDownloadUrl ||
+                      appUpdates.latestRelease?.releaseUrl ||
+                      ""
+                  )
+                }
+              >
+                <Download size={14} /> Download Installer
+              </button>
+            </div>
           </div>
         )}
         {appUpdates.status === "error" && (
@@ -471,7 +509,7 @@ export function SettingsView({
             <div className="github-meta">
               <div className="repo-title-row">
                 <h3>Esca-Byte / Rewind-Music</h3>
-                <span className="github-version-pill">v{CURRENT_APP_VERSION}</span>
+                <span className="github-version-pill">v{appUpdates.currentVersion || CURRENT_APP_VERSION}</span>
                 <span className="github-tauri-pill">Tauri v2 Native</span>
               </div>
               <p>
@@ -486,10 +524,14 @@ export function SettingsView({
           </div>
           <div className="github-card-right">
             <a
-              href="https://github.com/Esca-Byte/Rewind-Music"
+              href={UPDATE_REPOSITORY_URL}
               target="_blank"
               rel="noreferrer"
               className="primary-button github-open-btn"
+              onClick={(event) => {
+                event.preventDefault();
+                void openUpdateDownload(UPDATE_REPOSITORY_URL);
+              }}
             >
               <span>View on GitHub</span>
               <ExternalLink size={14} />
