@@ -1,7 +1,20 @@
 "use client";
 
-import React from "react";
-import { ArrowRight, CalendarDays, Heart, History, Play, Radio, X } from "lucide-react";
+import React, { useState } from "react";
+import {
+  ArrowRight,
+  CalendarDays,
+  FolderOpen,
+  FolderPlus,
+  HardDrive,
+  Heart,
+  History,
+  LoaderCircle,
+  Play,
+  Radio,
+  RefreshCw,
+  X,
+} from "lucide-react";
 import { TrackRow, type TrackDownloadStatus } from "@/components/track/TrackRow";
 import type { TimeTrack } from "@/lib/time/types";
 import type { FavoriteArtist, View } from "@/types/music";
@@ -30,6 +43,12 @@ interface LibraryViewProps {
   onOpenArtist: (artist: string) => void;
   onOpenAlbum?: (album: { title: string; artist: string; artworkUrl?: string }) => void;
   onPlayLikedRadio: () => void;
+  localTracks?: TimeTrack[];
+  localFolders?: string[];
+  scanningLocal?: boolean;
+  onAddLocalFolder?: () => void;
+  onRemoveLocalFolder?: (folder: string) => void;
+  onRescanLocalFolders?: () => void;
 }
 
 function localDay(value: string | Date | number) {
@@ -61,7 +80,15 @@ export function LibraryView({
   onOpenArtist,
   onOpenAlbum,
   onPlayLikedRadio,
+  localTracks = [],
+  localFolders = [],
+  scanningLocal = false,
+  onAddLocalFolder,
+  onRemoveLocalFolder,
+  onRescanLocalFolders,
 }: LibraryViewProps) {
+  const [collectionTab, setCollectionTab] = useState<"liked" | "local">("liked");
+
   if (mode === "collection") {
     return (
       <>
@@ -69,16 +96,135 @@ export function LibraryView({
           <div>
             <h1>Your Collection</h1>
             <p className="intro-description">
-              {favorites.length} saved songs and {favoriteArtists.length} followed artist{favoriteArtists.length === 1 ? "" : "s"}.
+              {favorites.length} saved songs, {favoriteArtists.length} followed artist{favoriteArtists.length === 1 ? "" : "s"}, and {localTracks.length} local library file{localTracks.length === 1 ? "" : "s"}.
             </p>
           </div>
           <div className="library-heading-actions">
+            {onAddLocalFolder && (
+              <button type="button" className="quiet-button" onClick={onAddLocalFolder}>
+                <FolderPlus size={14} /> Add Local Folder
+              </button>
+            )}
             <button className="quiet-button" onClick={onPlayLikedRadio} disabled={!favorites.length}>
               <Radio size={14} /> Liked radio
             </button>
             <Heart size={28} strokeWidth={1.3} />
           </div>
         </div>
+
+        <div className="search-filter-row" role="tablist" aria-label="Collection sections">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={collectionTab === "liked"}
+            className={`queue-vibe-chip ${collectionTab === "liked" ? "active" : ""}`}
+            onClick={() => setCollectionTab("liked")}
+          >
+            <Heart size={13} /> Liked Songs ({favorites.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={collectionTab === "local"}
+            className={`queue-vibe-chip ${collectionTab === "local" ? "active" : ""}`}
+            onClick={() => setCollectionTab("local")}
+          >
+            <HardDrive size={13} /> Local Music Files ({localTracks.length})
+          </button>
+        </div>
+
+        {collectionTab === "local" ? (
+          <section className="local-library-section" aria-label="Local music library">
+            <div className="download-folder-banner">
+              <div className="download-folder-info">
+                <FolderOpen size={20} className="folder-icon" />
+                <div>
+                  <strong>Indexed Music Folders ({localFolders.length})</strong>
+                  <span className="folder-path">
+                    Reads ID3, FLAC, M4A, OGG &amp; WAV metadata + embedded cover artwork from your PC.
+                  </span>
+                </div>
+              </div>
+              <div className="folder-banner-actions">
+                {onAddLocalFolder && (
+                  <button type="button" className="quiet-button" onClick={onAddLocalFolder}>
+                    <FolderPlus size={14} /> Add Folder
+                  </button>
+                )}
+                {onRescanLocalFolders && (
+                  <button
+                    type="button"
+                    className="quiet-button"
+                    onClick={onRescanLocalFolders}
+                    disabled={scanningLocal || localFolders.length === 0}
+                  >
+                    {scanningLocal ? <LoaderCircle size={14} className="spinner" /> : <RefreshCw size={14} />}
+                    {scanningLocal ? "Scanning…" : "Rescan"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {localFolders.length > 0 && (
+              <div className="local-folders-chips">
+                {localFolders.map((folder) => (
+                  <span key={folder} className="local-folder-chip">
+                    <FolderOpen size={12} />
+                    <span title={folder}>{folder}</span>
+                    {onRemoveLocalFolder && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveLocalFolder(folder)}
+                        aria-label={`Remove folder ${folder}`}
+                      >
+                        <X size={11} />
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {localTracks.length > 0 ? (
+              <div className="recording-list collection-list">
+                {localTracks.map((track, index) => (
+                  <TrackRow
+                    key={`${track.id}-${index}`}
+                    track={track}
+                    index={index}
+                    list={localTracks}
+                    isPlayingCurrent={currentTrackVideoId === track.videoId}
+                    isPlaying={isPlaying}
+                    isSaved={isSaved(track)}
+                    downloadStatus={getDownloadStatus?.(track)}
+                    onChoose={onChooseTrack}
+                    onPlayNext={onPlayNext}
+                    onAddToQueue={onAddToQueue}
+                    onStartRadio={onStartRadio}
+                    onOpenAddToPlaylist={onOpenAddToPlaylist}
+                    onToggleFavorite={onToggleFavorite}
+                    onDownload={onDownload}
+                    onOpenDetails={onOpenDetails}
+                    onOpenArtist={onOpenArtist}
+                    onOpenAlbum={onOpenAlbum}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="empty-state">
+                <HardDrive size={34} />
+                <h2>Bring your local music collection here.</h2>
+                <p>Add any folder on your computer containing MP3, FLAC, M4A, OGG, or WAV tracks.</p>
+                {onAddLocalFolder && (
+                  <button type="button" className="primary-button" onClick={onAddLocalFolder}>
+                    <FolderPlus size={15} /> Choose Music Folder
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
+        ) : (
+          <>
 
         {favoriteArtists.length > 0 && (
           <section className="followed-artists-section" aria-label="Followed artists">
@@ -149,6 +295,8 @@ export function LibraryView({
               Browse Playlists <ArrowRight size={15} />
             </button>
           </div>
+        )}
+          </>
         )}
       </>
     );

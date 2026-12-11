@@ -1,7 +1,8 @@
 "use client";
 
-import React from "react";
-import { BarChart3, ChevronRight, Clock3, Copy, Flame, Headphones, Music2 } from "lucide-react";
+import React, { useState } from "react";
+import { BarChart3, ChevronRight, Clock3, Copy, Flame, Headphones, Music2, Sparkles } from "lucide-react";
+import { WrappedRecapDialog } from "@/components/dialogs/WrappedRecapDialog";
 import type { TimeTrack } from "@/lib/time/types";
 import type { ListeningStatsSnapshot } from "@/components/time/use-listening-stats";
 
@@ -9,6 +10,7 @@ interface StatsViewProps {
   stats: ListeningStatsSnapshot;
   tracks: TimeTrack[];
   onOpenArtist?: (artist: string) => void;
+  onNotify?: (msg: string) => void;
 }
 
 function rankedEntries(values: Record<string, number>) {
@@ -19,7 +21,8 @@ function normalize(value: string) {
   return value.toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 }
 
-export function StatsView({ stats, tracks, onOpenArtist }: StatsViewProps) {
+export function StatsView({ stats, tracks, onOpenArtist, onNotify }: StatsViewProps) {
+  const [wrappedOpen, setWrappedOpen] = useState(false);
   const duplicateGroups = Array.from(
     tracks.reduce((groups, track) => {
       const key = `${normalize(track.title)}::${normalize(track.artist)}`;
@@ -59,8 +62,22 @@ export function StatsView({ stats, tracks, onOpenArtist }: StatsViewProps) {
           <h1>Listening Stats</h1>
           <p className="intro-description">Playtime, listening streak, top artists, and genre breakdown.</p>
         </div>
-        <BarChart3 size={28} strokeWidth={1.3} />
+        <div className="stats-header-actions">
+          <button type="button" className="primary-button" onClick={() => setWrappedOpen(true)}>
+            <Sparkles size={15} /> View Rewind Wrapped
+          </button>
+        </div>
       </div>
+
+      <section className="wrapped-promo-banner">
+        <div>
+          <strong>Monthly &amp; Year-End Rewind Wrapped</strong>
+          <p>Explore interactive story cards for your top artist, peak rotation, listening persona, and export as PNG.</p>
+        </div>
+        <button type="button" className="quiet-button" onClick={() => setWrappedOpen(true)}>
+          Open Wrapped Cards <ChevronRight size={15} />
+        </button>
+      </section>
 
       <section className="stats-overview-grid">
         <article><Clock3 size={18} /><strong>{hours}h {minutes}m</strong><span>Listening time</span></article>
@@ -114,6 +131,13 @@ export function StatsView({ stats, tracks, onOpenArtist }: StatsViewProps) {
           </div>
         )) : <p className="stats-empty">No duplicate songs found in your current library.</p>}
       </section>
+      <WrappedRecapDialog
+        open={wrappedOpen}
+        stats={stats}
+        allTracks={tracks}
+        onClose={() => setWrappedOpen(false)}
+        onNotify={onNotify}
+      />
     </>
   );
 }

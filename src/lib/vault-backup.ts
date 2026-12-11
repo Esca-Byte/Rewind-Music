@@ -2,6 +2,7 @@ import type { StudioEqState } from "@/lib/audio-eq";
 import type { ListeningStatsSnapshot } from "@/components/time/use-listening-stats";
 import { isTimeTrack, type ListeningMemory, type TimeTrack } from "@/lib/time/types";
 import type { TasteProfile } from "@/lib/time/taste-onboarding";
+import type { PinnedItem } from "@/lib/pinned-items";
 import type { AppTheme, FavoriteArtist, UserPlaylist } from "@/types/music";
 
 export interface RewindVaultBackup {
@@ -14,6 +15,7 @@ export interface RewindVaultBackup {
   favoriteArtists: FavoriteArtist[];
   customPlaylists: UserPlaylist[];
   savedPlaylistIds: string[];
+  pinnedItems?: PinnedItem[];
   listeningStats?: ListeningStatsSnapshot;
   tasteProfile?: TasteProfile;
   eqState?: StudioEqState;
@@ -22,6 +24,10 @@ export interface RewindVaultBackup {
     crossfadeSeconds?: number;
     sponsorBlockEnabled?: boolean;
     dynamicColorEnabled?: boolean;
+    closeToTray?: boolean;
+    discordEnabled?: boolean;
+    discordClientId?: string;
+    localFolders?: string[];
   };
 }
 
@@ -100,6 +106,7 @@ export function parseFullVaultBackup(rawText: string): RewindVaultBackup {
     favoriteArtists,
     customPlaylists,
     savedPlaylistIds,
+    pinnedItems: Array.isArray(parsed.pinnedItems) ? parsed.pinnedItems : undefined,
     listeningStats: parsed.listeningStats,
     tasteProfile: parsed.tasteProfile,
     eqState: parsed.eqState,

@@ -6,6 +6,7 @@ import {
   Check,
   Disc3,
   LoaderCircle,
+  Pin,
   Play,
   Radio,
   Shuffle,
@@ -32,6 +33,8 @@ interface ArtistViewProps {
   isPlaying: boolean;
   isFollowed?: boolean;
   onToggleFollowArtist?: (name: string, artworkUrl?: string) => void;
+  isPinned?: boolean;
+  onTogglePinArtist?: (name: string, artworkUrl?: string) => void;
   isSaved: (track: TimeTrack) => boolean;
   getDownloadStatus?: (track: TimeTrack) => TrackDownloadStatus;
   onBack: () => void;
@@ -55,6 +58,8 @@ export function ArtistView({
   isPlaying,
   isFollowed = false,
   onToggleFollowArtist,
+  isPinned = false,
+  onTogglePinArtist,
   isSaved,
   getDownloadStatus,
   onBack,
@@ -259,6 +264,17 @@ export function ArtistView({
               >
                 {isFollowed ? <Check size={15} /> : <UserPlus size={15} />}
                 {isFollowed ? "Following" : "Follow Artist"}
+              </button>
+            )}
+            {onTogglePinArtist && (
+              <button
+                type="button"
+                className={`quiet-button ${isPinned ? "is-followed-artist" : ""}`}
+                onClick={() => onTogglePinArtist(cleanName, heroPortrait || undefined)}
+                aria-pressed={isPinned}
+              >
+                <Pin size={15} />
+                {isPinned ? "Pinned" : "Pin"}
               </button>
             )}
           </div>

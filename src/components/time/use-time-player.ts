@@ -14,11 +14,13 @@ import {
   invalidateStreamCache,
   getCachedStreamMeta,
   fetchSponsorBlockSegments,
+  updateTrayTooltip,
   isTauriEnvironment,
   type SponsorSegment,
   type StreamMetaInfo,
 } from "@/lib/tauri-audio";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   createAudioTransitionController,
   type AudioTransitionController,
@@ -1788,6 +1790,108 @@ export function useTimePlayer(
   }, []);
 
   const sampleVisualizerLevels = useCallback((bars = 7) => eqEngine.sampleLevels(bars), [eqEngine]);
+
+  // OS MediaSession (hardware media keys + lockscreen overlay) & Tauri System Tray media events
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const ms = navigator.mediaSession;
+    const coverSrc =
+      track.cover && !track.cover.startsWith("/time/")
+        ? track.cover
+        : track.videoId && track.source === "youtube"
+        ? `https://i.ytimg.com/vi/${track.videoId}/hqdefault.jpg`
+        : "";
+    try {
+      if (typeof MediaMetadata !== "undefined" && track?.title) {
+        ms.metadata = new MediaMetadata({
+          title: track.title,
+          artist: track.artist || "Unknown Artist",
+          album: track.album || "Rewind Music",
+          artwork: coverSrc ? [{ src: coverSrc, sizes: "512x512", type: "image/jpeg" }] : [],
+        });
+      }
+      ms.playbackState = status === "playing" ? "playing" : status === "paused" ? "paused" : "none";
+    } catch {
+      /* optional in unsupported WebViews */
+    }
+  }, [track, status]);
+
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (typeof ms.setPositionState === "function" && duration > 0 && Number.isFinite(position)) {
+      try {
+        ms.setPositionState({
+          duration,
+          playbackRate: eqState.playbackSpeed || 1,
+          position: Math.min(duration, Math.max(0, position)),
+        });
+      } catch {
+        /* ignore invalid state */
+      }
+    }
+  }, [duration, position, eqState.playbackSpeed]);
+
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const ms = navigator.mediaSession;
+    const bind = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        /* unsupported action on current OS */
+      }
+    };
+    bind("play", () => void play());
+    bind("pause", () => pause());
+    bind("previoustrack", () => previous());
+    bind("nexttrack", () => next(1));
+    bind("seekto", (details) => {
+      if (typeof details.seekTime === "number") seek(details.seekTime);
+    });
+    bind("seekbackward", (details) => {
+      seek(Math.max(0, values.current.position - (details.seekOffset || 10)));
+    });
+    bind("seekforward", (details) => {
+      const dur =
+        (Number.isFinite(audioRef.current?.duration)
+          ? audioRef.current?.duration
+          : values.current.track.duration) || 0;
+      seek(Math.min(dur, values.current.position + (details.seekOffset || 10)));
+    });
+    return () => {
+      bind("play", null);
+      bind("pause", null);
+      bind("previoustrack", null);
+      bind("nexttrack", null);
+      bind("seekto", null);
+      bind("seekbackward", null);
+      bind("seekforward", null);
+    };
+  }, [play, pause, previous, next, seek]);
+
+  useEffect(() => {
+    if (!isTauriEnvironment()) return;
+    let unlisten: (() => void) | undefined;
+    void listen<string>("tray-media-action", (event) => {
+      if (event.payload === "toggle") void toggle();
+      else if (event.payload === "next") next(1);
+      else if (event.payload === "previous") previous();
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [toggle, next, previous]);
+
+  useEffect(() => {
+    if (!isTauriEnvironment() || !track?.title) return;
+    const prefix = status === "playing" ? "Playing: " : status === "paused" ? "Paused: " : "";
+    void updateTrayTooltip(`${prefix}${track.title} — ${track.artist}`);
+  }, [track?.title, track?.artist, status]);
 
   const retry = useCallback(() => {
     startRef.current?.(values.current.track, values.current.queue, 0, {

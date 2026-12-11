@@ -1,4 +1,4 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke, isTauri } from "@tauri-apps/api/core";
 import type { TimeTrack } from "@/lib/time/types";
 import type { SpotifyPlaylistResult, SpotifyTrackItem, MatchedYouTubeTrack } from "@/types/music";
 
@@ -707,4 +707,162 @@ export async function matchSpotifyTracksBatch(
   }
 
   throw new Error("Batch track matching requires the Rewind desktop app.");
+}
+
+export interface DiscordPresenceStatus {
+  status: "connected" | "not_running" | "invalid_client_id" | "cleared" | string;
+  detail: string;
+}
+
+export interface LocalScannedTrack {
+  id: string;
+  videoId: string;
+  title: string;
+  artist: string;
+  album: string;
+  year: number | null;
+  genre: string;
+  duration: number;
+  coverPath: string;
+  filePath: string;
+  fileSize: number;
+  modifiedAt: number;
+}
+
+export interface LyricsSearchHit {
+  id: number;
+  title: string;
+  artist: string;
+  album: string;
+  duration: number;
+  snippet: string;
+  hasSynced: boolean;
+}
+
+export async function setCloseToTrayPreference(enabled: boolean): Promise<void> {
+  if (!isTauriEnvironment()) return;
+  try {
+    await invoke("set_close_to_tray", { enabled });
+  } catch {
+    /* optional */
+  }
+}
+
+export async function updateTrayTooltip(text: string): Promise<void> {
+  if (!isTauriEnvironment()) return;
+  try {
+    await invoke("update_tray_tooltip", { text });
+  } catch {
+    /* optional */
+  }
+}
+
+export async function quitDesktopApp(): Promise<void> {
+  if (!isTauriEnvironment()) return;
+  await invoke("quit_app");
+}
+
+export async function updateDiscordPresence(payload: {
+  clientId: string;
+  title: string;
+  artist: string;
+  album: string;
+  artworkUrl: string;
+  isPlaying: boolean;
+  positionSeconds: number;
+  durationSeconds: number;
+}): Promise<DiscordPresenceStatus | null> {
+  if (!isTauriEnvironment()) return null;
+  try {
+    return await invoke<DiscordPresenceStatus>("update_discord_presence", payload);
+  } catch {
+    return null;
+  }
+}
+
+export async function clearDiscordPresence(): Promise<void> {
+  if (!isTauriEnvironment()) return;
+  try {
+    await invoke("clear_discord_presence");
+  } catch {
+    /* optional */
+  }
+}
+
+export async function scanLocalMusicFolders(folders: string[]): Promise<TimeTrack[]> {
+  if (!isTauriEnvironment() || folders.length === 0) return [];
+  const raw = await invoke<LocalScannedTrack[]>("scan_local_music_folders", { folders });
+  return (raw || []).map((item) => ({
+    id: item.id,
+    videoId: item.videoId,
+    title: item.title,
+    artist: item.artist,
+    album: item.album,
+    year: item.year,
+    genre: item.genre,
+    duration: item.duration || 180,
+    cover: item.coverPath ? convertFileSrc(item.coverPath) : "",
+    source: "local",
+    filePath: item.filePath,
+  }));
+}
+
+export async function searchTracksByLyrics(query: string): Promise<LyricsSearchHit[]> {
+  if (query.trim().length < 3) return [];
+  if (isTauriEnvironment()) {
+    try {
+      return await invoke<LyricsSearchHit[]>("search_tracks_by_lyrics", { query });
+    } catch {
+      /* fallback below */
+    }
+  }
+  try {
+    const res = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(query.trim())}`);
+    if (!res.ok) return [];
+    const list = (await res.json()) as Array<{
+      id?: number;
+      trackName?: string;
+      artistName?: string;
+      albumName?: string;
+      duration?: number;
+      plainLyrics?: string;
+      syncedLyrics?: string;
+    }>;
+    const words = query
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((w) => w.length >= 2);
+    const out: LyricsSearchHit[] = [];
+    const seen = new Set<string>();
+    for (const item of list) {
+      const title = (item.trackName || "").trim();
+      const artist = (item.artistName || "").trim();
+      if (!title || !artist) continue;
+      const key = `${title.toLowerCase()}::${artist.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const rawText = (item.plainLyrics || item.syncedLyrics || "").trim();
+      const cleanLines = rawText
+        .split("\n")
+        .map((l) => l.replace(/^\[\d+:\d+(?:\.\d+)?\]\s*/, "").trim())
+        .filter(Boolean);
+      const bestLine =
+        cleanLines.find((l) => words.some((w) => l.toLowerCase().includes(w))) ||
+        cleanLines.slice(0, 2).join(" / ");
+      if (!bestLine) continue;
+      out.push({
+        id: item.id || out.length + 1,
+        title,
+        artist,
+        album: (item.albumName || "Single").trim() || "Single",
+        duration: Math.max(0, Math.round(item.duration || 180)),
+        snippet: bestLine,
+        hasSynced: Boolean(item.syncedLyrics),
+      });
+      if (out.length >= 16) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }

@@ -7,6 +7,7 @@ import {
   Heart,
   ListPlus,
   LoaderCircle,
+  Pin,
   Play,
   Shuffle,
   Users,
@@ -33,6 +34,8 @@ interface AlbumViewProps {
   localTracks: TimeTrack[];
   currentTrackVideoId?: string;
   isPlaying: boolean;
+  isPinned?: boolean;
+  onTogglePinAlbum?: (album: SelectedAlbumRef, resolvedCover: string) => void;
   isSaved: (track: TimeTrack) => boolean;
   getDownloadStatus?: (track: TimeTrack) => TrackDownloadStatus;
   onBack: () => void;
@@ -54,6 +57,8 @@ export function AlbumView({
   localTracks,
   currentTrackVideoId,
   isPlaying,
+  isPinned = false,
+  onTogglePinAlbum,
   isSaved,
   getDownloadStatus,
   onBack,
@@ -190,6 +195,27 @@ export function AlbumView({
             >
               <Heart size={15} /> Save All
             </button>
+            {onTogglePinAlbum && (
+              <button
+                type="button"
+                className={`quiet-button ${isPinned ? "is-followed-artist" : ""}`}
+                onClick={() =>
+                  onTogglePinAlbum(
+                    {
+                      ...album,
+                      title: displayTitle,
+                      artist: displayArtist,
+                      year: displayYear,
+                      releaseType: displayType,
+                    },
+                    displayCover
+                  )
+                }
+                aria-pressed={isPinned}
+              >
+                <Pin size={15} /> {isPinned ? "Pinned" : "Pin Album"}
+              </button>
+            )}
           </div>
         </div>
       </section>

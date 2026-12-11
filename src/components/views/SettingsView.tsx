@@ -5,11 +5,15 @@ import {
   Check,
   ExternalLink,
   Palette,
+  Radio,
   Sparkles,
   Download,
   FolderOpen,
+  FolderPlus,
+  HardDrive,
   Keyboard,
   ListMusic,
+  Monitor,
   ShieldCheck,
   Zap,
   RefreshCw,
@@ -129,6 +133,18 @@ interface SettingsViewProps {
   onSetSponsorBlockEnabled: (enabled: boolean) => void;
   dynamicColorEnabled: boolean;
   onSetDynamicColorEnabled: (enabled: boolean) => void;
+  closeToTray?: boolean;
+  onSetCloseToTray?: (enabled: boolean) => void;
+  discordEnabled?: boolean;
+  onSetDiscordEnabled?: (enabled: boolean) => void;
+  discordClientId?: string;
+  onSetDiscordClientId?: (id: string) => void;
+  discordStatusText?: string;
+  localFolders?: string[];
+  localTracksCount?: number;
+  scanningLocal?: boolean;
+  onAddLocalFolder?: () => void;
+  onRescanLocalFolders?: () => void;
   onExportFullVault: () => void;
   onImportFullVault: (file: File, mode: "merge" | "replace") => void;
   appUpdates: AppUpdatesState;
@@ -153,6 +169,18 @@ export function SettingsView({
   onSetSponsorBlockEnabled,
   dynamicColorEnabled,
   onSetDynamicColorEnabled,
+  closeToTray = true,
+  onSetCloseToTray,
+  discordEnabled = false,
+  onSetDiscordEnabled,
+  discordClientId = "",
+  onSetDiscordClientId,
+  discordStatusText = "",
+  localFolders = [],
+  localTracksCount = 0,
+  scanningLocal = false,
+  onAddLocalFolder,
+  onRescanLocalFolders,
   onExportFullVault,
   onImportFullVault,
   appUpdates,
@@ -807,6 +835,94 @@ export function SettingsView({
             <span />
           </button>
         </div>
+
+        {onSetCloseToTray && (
+          <div className="update-settings-card smart-queue-settings-card">
+            <div className="update-settings-copy">
+              <strong>
+                <Monitor size={14} style={{ display: "inline", verticalAlign: "-2px", marginRight: 6 }} />
+                Close Window to System Tray
+              </strong>
+              <span>
+                Keep music playing in the background when closing the window. Right-click the Rewind tray icon anytime to Play/Pause or Quit.
+              </span>
+            </div>
+            <button
+              type="button"
+              className={`settings-toggle ${closeToTray ? "active" : ""}`}
+              onClick={() => onSetCloseToTray(!closeToTray)}
+              aria-pressed={closeToTray}
+              aria-label="Close window to System Tray"
+            >
+              <span />
+            </button>
+          </div>
+        )}
+
+        {onSetDiscordEnabled && (
+          <div className="update-settings-card smart-queue-settings-card">
+            <div className="update-settings-copy">
+              <strong>
+                <Radio size={14} style={{ display: "inline", verticalAlign: "-2px", marginRight: 6 }} />
+                Discord Rich Presence
+              </strong>
+              <span>
+                Show live track title, artist, album art, and progress timestamps on your Discord profile.{discordStatusText ? ` (${discordStatusText})` : ""}
+              </span>
+              {onSetDiscordClientId && (
+                <div className="discord-id-row">
+                  <input
+                    type="text"
+                    value={discordClientId}
+                    onChange={(e) => onSetDiscordClientId(e.target.value)}
+                    placeholder="Discord Application Client ID (numeric)…"
+                    aria-label="Discord Application Client ID"
+                  />
+                  <small>Requires a free numeric App ID from discord.com/developers</small>
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              className={`settings-toggle ${discordEnabled ? "active" : ""}`}
+              onClick={() => onSetDiscordEnabled(!discordEnabled)}
+              aria-pressed={discordEnabled}
+              aria-label="Enable Discord Rich Presence"
+            >
+              <span />
+            </button>
+          </div>
+        )}
+
+        {onAddLocalFolder && (
+          <div className="update-settings-card smart-queue-settings-card">
+            <div className="update-settings-copy">
+              <strong>
+                <HardDrive size={14} style={{ display: "inline", verticalAlign: "-2px", marginRight: 6 }} />
+                Local Music Library Scanner ({localTracksCount} tracks · {localFolders.length} folder{localFolders.length === 1 ? "" : "s"})
+              </strong>
+              <span>
+                Index MP3, FLAC, M4A, OGG, and WAV files from your computer with tag &amp; embedded album artwork extraction.
+              </span>
+            </div>
+            <div className="vault-backup-actions">
+              <button type="button" className="quiet-button" onClick={onAddLocalFolder}>
+                <FolderPlus size={14} /> Add Folder
+              </button>
+              {onRescanLocalFolders && (
+                <button
+                  type="button"
+                  className="quiet-button"
+                  onClick={onRescanLocalFolders}
+                  disabled={scanningLocal || localFolders.length === 0}
+                >
+                  <RefreshCw size={14} className={scanningLocal ? "spinner" : ""} />
+                  {scanningLocal ? "Scanning…" : "Rescan"}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );

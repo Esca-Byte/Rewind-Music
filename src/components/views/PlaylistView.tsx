@@ -10,6 +10,7 @@ import {
   FileUp,
   LoaderCircle,
   Pencil,
+  Pin,
   RefreshCw,
   ListMusic,
   Play,
@@ -70,6 +71,8 @@ interface PlaylistViewProps {
   onImportPlaylists: (file: File) => void;
   onRefreshPlaylist: (id: string) => void;
   refreshingPlaylistId: string | null;
+  isPinned?: boolean;
+  onTogglePinPlaylist?: (playlist: ActivePlaylistDisplay) => void;
 }
 
 export function PlaylistView({
@@ -106,6 +109,8 @@ export function PlaylistView({
   onImportPlaylists,
   onRefreshPlaylist,
   refreshingPlaylistId,
+  isPinned = false,
+  onTogglePinPlaylist,
 }: PlaylistViewProps) {
   const importInputRef = useRef<HTMLInputElement>(null);
   const [sortOrder, setSortOrder] = useState<TrackSortOrder>("default");
@@ -412,6 +417,16 @@ export function PlaylistView({
               >
                 <RefreshCw size={15} className={refreshingPlaylistId === activePlaylist.id ? "spin" : ""} />
                 {refreshingPlaylistId === activePlaylist.id ? "Refreshing…" : "Refresh from Spotify"}
+              </button>
+            )}
+            {onTogglePinPlaylist && (
+              <button
+                type="button"
+                className={`quiet-button ${isPinned ? "is-followed-artist" : ""}`}
+                onClick={() => onTogglePinPlaylist(activePlaylist)}
+                aria-pressed={isPinned}
+              >
+                <Pin size={15} /> {isPinned ? "Pinned" : "Pin Playlist"}
               </button>
             )}
           </div>

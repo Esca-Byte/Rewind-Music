@@ -5,6 +5,14 @@ import type { TimeTrack } from "@/lib/time/types";
 
 const STORAGE_KEY = "rewind_listening_stats_v1";
 
+export interface MonthlyListeningBucket {
+  seconds: number;
+  plays: number;
+  artists: Record<string, number>;
+  genres: Record<string, number>;
+  tracks: Record<string, number>;
+}
+
 export interface ListeningStatsSnapshot {
   totalSeconds: number;
   playCount: number;
@@ -12,6 +20,7 @@ export interface ListeningStatsSnapshot {
   genres: Record<string, number>;
   days: Record<string, number>;
   tracks: Record<string, number>;
+  months?: Record<string, MonthlyListeningBucket>;
 }
 
 const EMPTY_STATS: ListeningStatsSnapshot = {
@@ -21,6 +30,7 @@ const EMPTY_STATS: ListeningStatsSnapshot = {
   genres: {},
   days: {},
   tracks: {},
+  months: {},
 };
 
 function readStats(): ListeningStatsSnapshot {
@@ -34,10 +44,16 @@ function readStats(): ListeningStatsSnapshot {
       genres: parsed?.genres && typeof parsed.genres === "object" ? parsed.genres : {},
       days: parsed?.days && typeof parsed.days === "object" ? parsed.days : {},
       tracks: parsed?.tracks && typeof parsed.tracks === "object" ? parsed.tracks : {},
+      months: parsed?.months && typeof parsed.months === "object" ? parsed.months : {},
     };
   } catch {
     return EMPTY_STATS;
   }
+}
+
+function monthKey() {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 }
 
 function dayKey() {
@@ -58,12 +74,29 @@ export function useListeningStats() {
   const record = useCallback((track: TimeTrack) => {
     setStats((previous) => {
       const trackKey = track.videoId || track.id;
+      const genreKey = track.genre || "Unknown";
+      const mKey = monthKey();
+      const dKey = dayKey();
+      const prevMonths = previous.months || {};
+      const currMonth = prevMonths[mKey] || {
+        seconds: 0,
+        plays: 0,
+        artists: {},
+        genres: {},
+        tracks: {},
+      };
       const nextTracks = trackKey
         ? {
             ...previous.tracks,
             [trackKey]: (previous.tracks[trackKey] || 0) + 1,
           }
         : previous.tracks;
+      const nextMonthTracks = trackKey
+        ? {
+            ...currMonth.tracks,
+            [trackKey]: (currMonth.tracks[trackKey] || 0) + 1,
+          }
+        : currMonth.tracks;
       const next: ListeningStatsSnapshot = {
         totalSeconds: previous.totalSeconds + Math.max(0, track.duration || 0),
         playCount: previous.playCount + 1,
@@ -73,13 +106,29 @@ export function useListeningStats() {
         },
         genres: {
           ...previous.genres,
-          [track.genre || "Unknown"]: (previous.genres[track.genre || "Unknown"] || 0) + 1,
+          [genreKey]: (previous.genres[genreKey] || 0) + 1,
         },
         days: {
           ...previous.days,
-          [dayKey()]: (previous.days[dayKey()] || 0) + 1,
+          [dKey]: (previous.days[dKey] || 0) + 1,
         },
         tracks: nextTracks,
+        months: {
+          ...prevMonths,
+          [mKey]: {
+            seconds: currMonth.seconds + Math.max(0, track.duration || 0),
+            plays: currMonth.plays + 1,
+            artists: {
+              ...currMonth.artists,
+              [track.artist]: (currMonth.artists[track.artist] || 0) + 1,
+            },
+            genres: {
+              ...currMonth.genres,
+              [genreKey]: (currMonth.genres[genreKey] || 0) + 1,
+            },
+            tracks: nextMonthTracks,
+          },
+        },
       };
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -108,6 +157,7 @@ export function useListeningStats() {
               genres: snapshot.genres || {},
               days: snapshot.days || {},
               tracks: snapshot.tracks || {},
+              months: snapshot.months || {},
             }
           : {
               totalSeconds: prev.totalSeconds + (Number(snapshot.totalSeconds) || 0),
@@ -116,6 +166,7 @@ export function useListeningStats() {
               genres: mergeCounts(prev.genres, snapshot.genres || {}),
               days: mergeCounts(prev.days, snapshot.days || {}),
               tracks: mergeCounts(prev.tracks, snapshot.tracks || {}),
+              months: { ...(prev.months || {}), ...(snapshot.months || {}) },
             };
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(next));

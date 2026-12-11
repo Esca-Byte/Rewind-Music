@@ -1,4 +1,5 @@
 mod jiosaavn_crypto;
+mod desktop_integrations;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -160,7 +161,7 @@ fn apply_mini_player_position(app: &tauri::AppHandle, window: &tauri::WebviewWin
 // ECHOIC-POWERED ZERO-YTDLP MULTI-PROVIDER AUDIO & DISCOVERY ENGINE
 // ============================================================================
 
-fn url_encode(raw: &str) -> String {
+pub(crate) fn url_encode(raw: &str) -> String {
     let mut encoded = String::with_capacity(raw.len() + 12);
     for b in raw.bytes() {
         if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'~' {
@@ -2983,7 +2984,7 @@ pub struct DownloadedTrack {
     pub file_size: u64,
 }
 
-fn is_audio_file(path: &std::path::Path) -> bool {
+pub(crate) fn is_audio_file(path: &std::path::Path) -> bool {
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         matches!(
             ext.to_lowercase().as_str(),
@@ -3013,7 +3014,7 @@ fn save_metadata(folder: &std::path::Path, map: &std::collections::HashMap<Strin
     }
 }
 
-fn parse_filename_metadata(stem: &str) -> (String, String) {
+pub(crate) fn parse_filename_metadata(stem: &str) -> (String, String) {
     if let Some((artist, title)) = stem.split_once(" - ") {
         (artist.trim().to_string(), title.trim().to_string())
     } else {
@@ -4122,6 +4123,13 @@ pub fn run() {
             fetch_spotify_playlist,
             match_track_to_youtube,
             match_spotify_tracks_batch,
+            desktop_integrations::set_close_to_tray,
+            desktop_integrations::quit_app,
+            desktop_integrations::update_tray_tooltip,
+            desktop_integrations::update_discord_presence,
+            desktop_integrations::clear_discord_presence,
+            desktop_integrations::scan_local_music_folders,
+            desktop_integrations::search_tracks_by_lyrics,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -4130,6 +4138,10 @@ pub fn run() {
                         .level(log::LevelFilter::Info)
                         .build(),
                 )?;
+            }
+
+            if let Err(err) = desktop_integrations::setup_system_tray(app) {
+                log::warn!("System tray setup warning: {err}");
             }
 
             if let Some(mini) = app.get_webview_window("mini") {
@@ -4160,12 +4172,22 @@ pub fn run() {
 
             if let Some(main) = app.get_webview_window("main") {
                 let app_handle = app.handle().clone();
-                main.on_window_event(move |event| {
-                    if matches!(event, tauri::WindowEvent::Focused(true)) {
+                let main_ref = main.clone();
+                main.on_window_event(move |event| match event {
+                    tauri::WindowEvent::Focused(true) => {
                         if let Some(mini) = app_handle.get_webview_window("mini") {
                             let _ = mini.hide();
                         }
                     }
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        if !desktop_integrations::APP_QUITTING.load(std::sync::atomic::Ordering::SeqCst)
+                            && desktop_integrations::CLOSE_TO_TRAY.load(std::sync::atomic::Ordering::SeqCst)
+                        {
+                            api.prevent_close();
+                            let _ = main_ref.hide();
+                        }
+                    }
+                    _ => {}
                 });
             }
 

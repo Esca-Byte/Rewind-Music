@@ -5,14 +5,19 @@ import {
   ArrowDownToLine,
   BarChart3,
   Compass,
+  Disc3,
   Heart,
   History,
   ListMusic,
+  Pin,
   Play,
   Plus,
   Rewind,
   Settings,
+  Users,
+  X,
 } from "lucide-react";
+import type { PinnedItem } from "@/lib/pinned-items";
 import type { View, UserPlaylist } from "@/types/music";
 import type { Playlist } from "@/lib/time/playlists";
 import type { TimeTrack } from "@/lib/time/types";
@@ -24,6 +29,9 @@ interface SidebarProps {
   curatedPlaylists: Playlist[];
   favoritesCount: number;
   updateAvailable?: boolean;
+  pinnedItems?: PinnedItem[];
+  onOpenPinnedItem?: (item: PinnedItem) => void;
+  onUnpinItem?: (key: string) => void;
   onNavigate: (view: View) => void;
   onOpenPlaylist: (id: string) => void;
   onPlayPlaylist?: (pl: { id?: string; spotifyId?: string; title: string; tracks: TimeTrack[] }, shuffle?: boolean) => void;
@@ -47,6 +55,9 @@ export function Sidebar({
   curatedPlaylists,
   favoritesCount,
   updateAvailable = false,
+  pinnedItems = [],
+  onOpenPinnedItem,
+  onUnpinItem,
   onNavigate,
   onOpenPlaylist,
   onPlayPlaylist,
@@ -82,6 +93,62 @@ export function Sidebar({
           ))}
         </nav>
       </div>
+
+      {pinnedItems.length > 0 && onOpenPinnedItem && (
+        <div className="sidebar-section sidebar-pinned-section">
+          <div className="sidebar-section-header">
+            <span className="sidebar-label">PINNED</span>
+          </div>
+          <div className="sidebar-playlist-links">
+            {pinnedItems.slice(0, 6).map((item) => (
+              <div
+                key={item.key}
+                className="sidebar-playlist-item sidebar-pinned-item"
+                role="button"
+                tabIndex={0}
+                onClick={() => onOpenPinnedItem(item)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onOpenPinnedItem(item);
+                  }
+                }}
+              >
+                {item.cover ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={item.cover} alt="" className="sidebar-pinned-thumb" />
+                ) : (
+                  <span className="sidebar-pinned-icon">
+                    {item.kind === "artist" ? (
+                      <Users size={11} />
+                    ) : item.kind === "album" ? (
+                      <Disc3 size={11} />
+                    ) : (
+                      <Pin size={11} />
+                    )}
+                  </span>
+                )}
+                <span className="sidebar-pl-name">{item.title}</span>
+                {onUnpinItem && (
+                  <button
+                    type="button"
+                    className="sidebar-pl-quickplay"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onUnpinItem(item.key);
+                    }}
+                    title={`Unpin ${item.title}`}
+                    aria-label={`Unpin ${item.title}`}
+                  >
+                    <X size={10} />
+                  </button>
+                )}
+                <small>{item.kind === "artist" ? "Art" : item.kind === "album" ? "Alb" : "Mix"}</small>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="sidebar-section playlist-shortcuts-section">
         <div className="sidebar-section-header">

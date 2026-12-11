@@ -4,13 +4,16 @@ import React from "react";
 import {
   ArrowRight,
   Clock3,
+  Disc3,
   Flame,
   Heart,
   Infinity as InfinityIcon,
+  ListMusic,
   LoaderCircle,
   Moon,
   MoreHorizontal,
   Music2,
+  Pin,
   Plus,
   Play,
   Radio,
@@ -20,10 +23,13 @@ import {
   Sun,
   Sunrise,
   Sunset,
+  Users,
 } from "lucide-react";
 import { TrackRow, type TrackDownloadStatus } from "@/components/track/TrackRow";
 import { getTrackCoverUrl } from "@/components/time/album-object";
 import { fetchGenreRadioTracks, isTauriEnvironment } from "@/lib/tauri-audio";
+import type { PinnedItem } from "@/lib/pinned-items";
+import type { DailyMoodMix } from "@/lib/time/daily-mixes";
 import type { Playlist } from "@/lib/time/playlists";
 import { clock, type TimeTrack } from "@/lib/time/types";
 import { SMART_QUEUE_MODES, type SmartQueueModeId } from "@/lib/time/smart-queue";
@@ -66,6 +72,10 @@ interface ExploreViewProps {
   onOpenDetails: (track: TimeTrack) => void;
   onOpenArtist: (artist: string) => void;
   onOpenAlbum?: (album: { title: string; artist: string; artworkUrl?: string }) => void;
+  dailyMixes?: DailyMoodMix[];
+  onRefreshDailyMixes?: () => void;
+  pinnedItems?: PinnedItem[];
+  onOpenPinnedItem?: (item: PinnedItem) => void;
 }
 
 type HomeMixCard = {
@@ -115,6 +125,10 @@ export function ExploreView({
   onOpenDetails,
   onOpenArtist,
   onOpenAlbum,
+  dailyMixes = [],
+  onRefreshDailyMixes,
+  pinnedItems = [],
+  onOpenPinnedItem,
 }: ExploreViewProps) {
   const featuredSlides = curatedPlaylists.slice(0, 4);
   const [featuredIndex, setFeaturedIndex] = React.useState(0);
@@ -494,6 +508,46 @@ export function ExploreView({
         </section>
       )}
 
+      {pinnedItems.length > 0 && onOpenPinnedItem && (
+        <section className="home-shelf home-pinned-shelf" aria-label="Pinned favorites">
+          <div className="section-header home-shelf-header">
+            <div>
+              <h2><Pin size={19} /> Pinned On Deck</h2>
+              <p>Quick jump to your pinned albums, artists, and mixes.</p>
+            </div>
+          </div>
+          <div className="home-pinned-strip">
+            {pinnedItems.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                className="home-pinned-chip"
+                onClick={() => onOpenPinnedItem(item)}
+              >
+                {item.cover ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={item.cover} alt="" />
+                ) : (
+                  <span className="home-pinned-icon">
+                    {item.kind === "artist" ? (
+                      <Users size={15} />
+                    ) : item.kind === "album" ? (
+                      <Disc3 size={15} />
+                    ) : (
+                      <ListMusic size={15} />
+                    )}
+                  </span>
+                )}
+                <span>
+                  <strong>{item.title}</strong>
+                  <small>{item.subtitle || item.kind}</small>
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {quickPickTracks.length > 0 && (
         <section className="home-shelf home-quick-picks-shelf" aria-label="Quick picks">
           <div className="section-header home-shelf-header">
@@ -769,6 +823,54 @@ export function ExploreView({
           ))}
         </div>
       </section>
+
+      {dailyMixes.length > 0 && (
+        <section className="home-shelf home-daily-mixes-shelf" aria-label="Daily mood mixes">
+          <div className="section-header home-shelf-header">
+            <div>
+              <h2><Sparkles size={19} /> Daily &amp; Mood Mixes</h2>
+              <p>Fresh daily mixes across Weekly Heavy Rotation, Deep Focus, Late Night &amp; Workout.</p>
+            </div>
+            {onRefreshDailyMixes && (
+              <button type="button" className="quiet-button" onClick={onRefreshDailyMixes}>
+                <RefreshCw size={14} /> Refresh Mixes
+              </button>
+            )}
+          </div>
+          <div className="daily-mood-grid">
+            {dailyMixes.map((mix) => (
+              <article
+                key={mix.id}
+                className="daily-mood-card"
+                role="button"
+                tabIndex={0}
+                onClick={() => onPlayPlaylist({ title: mix.title, tracks: mix.tracks }, false)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onPlayPlaylist({ title: mix.title, tracks: mix.tracks }, false);
+                  }
+                }}
+              >
+                <div className="daily-mood-art">
+                  {mix.cover && <img src={mix.cover} alt="" loading="lazy" />}
+                  <span className="daily-mood-pill" style={{ borderColor: mix.accent, color: mix.accent }}>
+                    {mix.moodLabel}
+                  </span>
+                  <span className="home-card-play">
+                    <Play size={16} fill="currentColor" />
+                  </span>
+                </div>
+                <div className="daily-mood-copy">
+                  <strong>{mix.title}</strong>
+                  <small>{mix.subtitle}</small>
+                  <span>{mix.tracks.length} tracks</span>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="home-shelf home-trending-shelf">
         <div className="section-header home-shelf-header">

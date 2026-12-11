@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Check,
   Heart,
   Languages,
   LoaderCircle,
@@ -12,12 +13,14 @@ import {
   Radio,
   RotateCcw,
   ScrollText,
+  Share2,
   SkipBack,
   SkipForward,
   Sparkles,
   X,
 } from "lucide-react";
 import { Artwork, getTrackCoverUrl } from "@/components/time/album-object";
+import { LyricPosterDialog } from "@/components/dialogs/LyricPosterDialog";
 import {
   hasRomanizableScript,
   readCachedLyricsTranslation,
@@ -44,6 +47,7 @@ interface LyricsOverlayProps {
   onToggleFavorite: (track: TimeTrack) => void;
   onStartRadio: (track: TimeTrack) => void;
   onOpenArtist?: (artist: string) => void;
+  onNotify?: (msg: string) => void;
 }
 
 type LyricLine = { time: number; text: string };
@@ -81,6 +85,7 @@ export function LyricsOverlay({
   onToggleFavorite,
   onStartRadio,
   onOpenArtist,
+  onNotify,
 }: LyricsOverlayProps) {
   const [lyricsState, setLyricsState] = useState<{
     trackId: string;
@@ -96,6 +101,9 @@ export function LyricsOverlay({
   const [translatedLines, setTranslatedLines] = useState<string[] | null>(null);
   const [translating, setTranslating] = useState<boolean>(false);
   const [translateError, setTranslateError] = useState<string>("");
+  const [shareSelectMode, setShareSelectMode] = useState<boolean>(false);
+  const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
+  const [posterOpen, setPosterOpen] = useState<boolean>(false);
 
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -107,6 +115,9 @@ export function LyricsOverlay({
       setTranslatedLines(null);
       setTranslateError("");
       setShowTranslated(false);
+      setShareSelectMode(false);
+      setSelectedIndices([]);
+      setPosterOpen(false);
     }, 0);
     return () => window.clearTimeout(timer);
   }, [trackKey]);
@@ -165,11 +176,14 @@ export function LyricsOverlay({
   useEffect(() => {
     if (!open || !track) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !posterOpen) {
+        if (shareSelectMode) setShareSelectMode(false);
+        else onClose();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, track, onClose]);
+  }, [open, track, onClose, posterOpen, shareSelectMode]);
 
   useEffect(() => {
     if (!open || !track) return;
@@ -255,6 +269,46 @@ export function LyricsOverlay({
   const progressPct = duration > 0 ? Math.min(100, Math.max(0, (position / duration) * 100)) : 0;
   const hasSyncedLyrics = !isLoading && lyricsState.synced.length > 0;
   const hasAnyLyrics = hasSyncedLyrics || Boolean(!isLoading && lyricsState.plain);
+  const displayRows: Array<{ text: string; time?: number }> = hasSyncedLyrics
+    ? lyricsState.synced
+    : lyricsState.plain
+    ? lyricsState.plain
+        .split("\n")
+        .map((line) => ({ text: line.trim() }))
+        .filter((r) => Boolean(r.text))
+    : [];
+
+  const toggleLineForCard = (idx: number) => {
+    setSelectedIndices((prev) => {
+      if (prev.includes(idx)) return prev.filter((item) => item !== idx);
+      if (prev.length >= 5) return [...prev.slice(1), idx];
+      return [...prev, idx].sort((a, b) => a - b);
+    });
+  };
+
+  const enterShareMode = () => {
+    if (shareSelectMode) {
+      setShareSelectMode(false);
+      return;
+    }
+    const seedIndices =
+      activeIndex >= 0
+        ? [activeIndex, activeIndex + 1].filter((idx) => idx < displayRows.length)
+        : [0, 1].filter((idx) => idx < displayRows.length);
+    setSelectedIndices(seedIndices);
+    setShareSelectMode(true);
+  };
+
+  const posterLines = selectedIndices
+    .map((idx) => displayRows[idx]?.text || "")
+    .filter(Boolean);
+  const posterSublines = selectedIndices.map((idx) => {
+    const raw = displayRows[idx]?.text || "";
+    if (!raw) return "";
+    if (showTranslated && translatedLines?.[idx]) return translatedLines[idx];
+    if (showRomanized) return romanizeLyricLine(raw);
+    return "";
+  });
 
   return (
     <div
@@ -450,7 +504,37 @@ export function LyricsOverlay({
                     <Languages size={14} aria-hidden="true" />
                     <span>{translating ? "Translating…" : showTranslated ? "Translated" : "Translate"}</span>
                   </button>
+                  <button
+                    type="button"
+                    className={`lyrics-tool-chip ${shareSelectMode ? "active" : ""}`}
+                    onClick={enterShareMode}
+                    disabled={isLoading || !hasAnyLyrics}
+                    aria-pressed={shareSelectMode}
+                    title="Pick up to 5 lines and export a shareable PNG poster card"
+                  >
+                    <Share2 size={14} aria-hidden="true" />
+                    <span>{shareSelectMode ? "Done Picking" : "Share Card"}</span>
+                  </button>
+                  {shareSelectMode && (
+                    <button
+                      type="button"
+                      className="lyrics-tool-chip lyrics-create-card-btn"
+                      disabled={posterLines.length === 0}
+                      onClick={() => setPosterOpen(true)}
+                    >
+                      <Check size={14} aria-hidden="true" />
+                      <span>Create Card ({posterLines.length})</span>
+                    </button>
+                  )}
                 </div>
+              </div>
+            )}
+            {shareSelectMode && (
+              <div className="lyrics-share-banner">
+                <span>Tap 1–5 lyric lines below to include on your poster card.</span>
+                <button type="button" className="text-link" onClick={() => setShareSelectMode(false)}>
+                  Cancel
+                </button>
               </div>
             )}
             {translateError && <p className="lyrics-translate-error" role="alert">{translateError}</p>}
@@ -464,6 +548,7 @@ export function LyricsOverlay({
                 {lyricsState.synced.map((line, index) => {
                   const isActive = index === activeIndex;
                   const isPast = index < activeIndex;
+                  const isSelectedForCard = shareSelectMode && selectedIndices.includes(index);
                   const rom = showRomanized ? romanizeLyricLine(line.text) : "";
                   const trans = showTranslated && translatedLines ? translatedLines[index] : "";
                   return (
@@ -471,10 +556,17 @@ export function LyricsOverlay({
                       key={`${line.time}-${index}`}
                       ref={isActive ? activeLineRef : null}
                       type="button"
-                      className={`lyrics-theater-line ${isActive ? "is-active" : ""} ${isPast ? "is-past" : ""}`}
+                      className={`lyrics-theater-line ${isActive ? "is-active" : ""} ${isPast ? "is-past" : ""} ${isSelectedForCard ? "is-card-selected" : ""}`}
                       aria-current={isActive ? "true" : undefined}
-                      onClick={() => onSeek(Math.max(0, line.time - syncOffset))}
-                      title={`Jump to ${clock(Math.max(0, line.time - syncOffset))}`}
+                      onClick={() => {
+                        if (shareSelectMode) toggleLineForCard(index);
+                        else onSeek(Math.max(0, line.time - syncOffset));
+                      }}
+                      title={
+                        shareSelectMode
+                          ? "Click to toggle line for lyric card"
+                          : `Jump to ${clock(Math.max(0, line.time - syncOffset))}`
+                      }
                     >
                       <span>{line.text}</span>
                       {rom && <small className="lyrics-subline lyrics-rom-subline">{rom}</small>}
@@ -487,14 +579,28 @@ export function LyricsOverlay({
               </div>
             ) : lyricsState.plain ? (
               <div className="lyrics-theater-scroll is-plain-lyrics">
-                {lyricsState.plain.split("\n").map((line, index) => {
-                  const rom = showRomanized ? romanizeLyricLine(line) : "";
+                {displayRows.map((row, index) => {
+                  const rom = showRomanized ? romanizeLyricLine(row.text) : "";
                   const trans = showTranslated && translatedLines ? translatedLines[index] : "";
-                  return (
-                    <div key={`plain-${index}`} className="lyrics-plain-row">
-                      <span>{line || "\u00A0"}</span>
+                  const isSelectedForCard = shareSelectMode && selectedIndices.includes(index);
+                  return shareSelectMode ? (
+                    <button
+                      key={`plain-pick-${index}`}
+                      type="button"
+                      className={`lyrics-plain-row lyrics-plain-selectable ${isSelectedForCard ? "is-card-selected" : ""}`}
+                      onClick={() => toggleLineForCard(index)}
+                    >
+                      <span>{row.text}</span>
                       {rom && <small className="lyrics-subline lyrics-rom-subline">{rom}</small>}
-                      {trans && trans !== line && (
+                      {trans && trans !== row.text && (
+                        <small className="lyrics-subline lyrics-trans-subline">{trans}</small>
+                      )}
+                    </button>
+                  ) : (
+                    <div key={`plain-${index}`} className="lyrics-plain-row">
+                      <span>{row.text}</span>
+                      {rom && <small className="lyrics-subline lyrics-rom-subline">{rom}</small>}
+                      {trans && trans !== row.text && (
                         <small className="lyrics-subline lyrics-trans-subline">{trans}</small>
                       )}
                     </div>
@@ -511,6 +617,17 @@ export function LyricsOverlay({
           </section>
         </div>
       </div>
+      <LyricPosterDialog
+        open={posterOpen}
+        title={track.title}
+        artist={track.artist}
+        album={track.album}
+        coverUrl={coverUrl}
+        lines={posterLines}
+        sublines={posterSublines}
+        onClose={() => setPosterOpen(false)}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

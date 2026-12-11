@@ -57,8 +57,21 @@ import {
   showMiniPlayerWindow,
   hideMiniPlayerWindow,
   restoreMainWindow,
+  setCloseToTrayPreference,
+  updateDiscordPresence,
+  clearDiscordPresence,
+  scanLocalMusicFolders,
 } from "@/lib/tauri-audio";
 import { emit, listen } from "@tauri-apps/api/event";
+import { open as openFolderDialog } from "@tauri-apps/plugin-dialog";
+import { loadOrBuildDailyMixes, type DailyMoodMix } from "@/lib/time/daily-mixes";
+import {
+  makePinnedKey,
+  readPinnedItems,
+  writePinnedItems,
+  type PinnedItem,
+  type PinnedItemKind,
+} from "@/lib/pinned-items";
 import {
   MINI_PLAYER_COMMAND_EVENT,
   MINI_PLAYER_READY_EVENT,
@@ -123,6 +136,11 @@ const SEARCH_CACHE_KEY = "rewind_search_cache_v1";
 const RECENT_SEARCHES_KEY = "rewind_recent_searches_v1";
 const SAVED_PLAYLISTS_CACHE_KEY = "rewind_saved_playlists_v1";
 const DYNAMIC_COLOR_STORAGE_KEY = "rewind-dynamic-album-color";
+const CLOSE_TO_TRAY_STORAGE_KEY = "rewind-close-to-tray";
+const DISCORD_ENABLED_STORAGE_KEY = "rewind-discord-rpc-enabled";
+const DISCORD_CLIENT_ID_STORAGE_KEY = "rewind-discord-client-id";
+const LOCAL_FOLDERS_STORAGE_KEY = "rewind-local-music-folders-v1";
+const LOCAL_TRACKS_CACHE_KEY = "rewind-local-music-tracks-v1";
 
 type CachedSpotifyTrack = {
   sourceId: string;
@@ -295,6 +313,15 @@ export function TimeMachine() {
     return localStorage.getItem(DYNAMIC_COLOR_STORAGE_KEY) !== "false";
   });
   const [dynamicAccent, setDynamicAccent] = useState<{ cover: string; hex: string } | null>(null);
+  const [pinnedItems, setPinnedItems] = useState<PinnedItem[]>([]);
+  const [dailyMixes, setDailyMixes] = useState<DailyMoodMix[]>([]);
+  const [localFolders, setLocalFolders] = useState<string[]>([]);
+  const [localTracks, setLocalTracks] = useState<TimeTrack[]>([]);
+  const [scanningLocal, setScanningLocal] = useState(false);
+  const [closeToTray, setCloseToTray] = useState<boolean>(true);
+  const [discordEnabled, setDiscordEnabled] = useState<boolean>(false);
+  const [discordClientId, setDiscordClientId] = useState<string>("");
+  const [discordStatusText, setDiscordStatusText] = useState<string>("");
 
   const searchInput = useRef<HTMLInputElement>(null);
   const searchId = useRef(0);
@@ -514,6 +541,7 @@ export function TimeMachine() {
     const tracks = [
       ...library.favorites,
       ...library.history.map((memory) => memory.track),
+      ...localTracks,
       ...offlineTracks,
       ...allTracks,
       ...activePlaylist.tracks,
@@ -526,7 +554,7 @@ export function TimeMachine() {
       seen.add(key);
       return true;
     });
-  }, [activePlaylist.tracks, allTracks, customPlaylists, downloadedSongs, library.favorites, library.history]);
+  }, [activePlaylist.tracks, allTracks, customPlaylists, downloadedSongs, library.favorites, library.history, localTracks]);
 
   useEffect(() => {
     const statGenres = Object.entries(listeningStats.stats.genres)
@@ -1099,6 +1127,125 @@ export function TimeMachine() {
     [library, notify]
   );
 
+  const isItemPinned = useCallback(
+    (kind: PinnedItemKind, id: string) => {
+      const key = makePinnedKey(kind, id);
+      return pinnedItems.some((item) => item.key === key);
+    },
+    [pinnedItems]
+  );
+
+  const togglePinItem = useCallback(
+    (item: Omit<PinnedItem, "key" | "pinnedAt">) => {
+      const key = makePinnedKey(item.kind, item.id);
+      const exists = pinnedItems.some((p) => p.key === key);
+      const next = exists
+        ? pinnedItems.filter((p) => p.key !== key)
+        : [{ ...item, key, pinnedAt: Date.now() }, ...pinnedItems].slice(0, 24);
+      setPinnedItems(next);
+      writePinnedItems(next);
+      notify(exists ? `Unpinned ${item.title}` : `Pinned ${item.title}`);
+    },
+    [notify, pinnedItems]
+  );
+
+  const handleUnpinItem = useCallback(
+    (key: string) => {
+      const target = pinnedItems.find((p) => p.key === key);
+      const next = pinnedItems.filter((p) => p.key !== key);
+      setPinnedItems(next);
+      writePinnedItems(next);
+      if (target) notify(`Unpinned ${target.title}`);
+    },
+    [notify, pinnedItems]
+  );
+
+  const rescanLocalFoldersWithList = useCallback(
+    async (foldersToScan: string[], silent = false) => {
+      if (!isTauriEnvironment()) return;
+      if (foldersToScan.length === 0) {
+        setLocalTracks([]);
+        try {
+          localStorage.removeItem(LOCAL_TRACKS_CACHE_KEY);
+        } catch {
+          /* optional */
+        }
+        return;
+      }
+      setScanningLocal(true);
+      try {
+        const scanned = await scanLocalMusicFolders(foldersToScan);
+        setLocalTracks(scanned);
+        try {
+          localStorage.setItem(LOCAL_TRACKS_CACHE_KEY, JSON.stringify(scanned.slice(0, 600)));
+        } catch {
+          /* optional */
+        }
+        if (!silent) {
+          notify(`Indexed ${scanned.length} local audio file${scanned.length === 1 ? "" : "s"}`);
+        }
+      } catch (err) {
+        if (!silent) {
+          notify(err instanceof Error ? err.message : "Could not scan local folder.");
+        }
+      } finally {
+        setScanningLocal(false);
+      }
+    },
+    [notify]
+  );
+
+  const handleAddLocalFolder = useCallback(async () => {
+    if (!isTauriEnvironment()) {
+      notify("Local folder scanning requires the Rewind desktop app.");
+      return;
+    }
+    try {
+      const picked = await openFolderDialog({
+        directory: true,
+        multiple: false,
+        title: "Choose a music folder to index",
+      });
+      if (!picked || Array.isArray(picked)) return;
+      const clean = picked.trim();
+      if (!clean) return;
+      if (localFolders.includes(clean)) {
+        await rescanLocalFoldersWithList(localFolders, false);
+        return;
+      }
+      const nextFolders = [...localFolders, clean];
+      setLocalFolders(nextFolders);
+      try {
+        localStorage.setItem(LOCAL_FOLDERS_STORAGE_KEY, JSON.stringify(nextFolders));
+      } catch {
+        /* optional */
+      }
+      await rescanLocalFoldersWithList(nextFolders, false);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not open folder picker.");
+    }
+  }, [localFolders, notify, rescanLocalFoldersWithList]);
+
+  const handleRemoveLocalFolder = useCallback(
+    async (folder: string) => {
+      const nextFolders = localFolders.filter((f) => f !== folder);
+      setLocalFolders(nextFolders);
+      try {
+        localStorage.setItem(LOCAL_FOLDERS_STORAGE_KEY, JSON.stringify(nextFolders));
+      } catch {
+        /* optional */
+      }
+      await rescanLocalFoldersWithList(nextFolders, false);
+    },
+    [localFolders, rescanLocalFoldersWithList]
+  );
+
+  const handleRefreshDailyMixes = useCallback(async () => {
+    const mixes = await loadOrBuildDailyMixes(allTracks, library.history, tasteProfile, true);
+    setDailyMixes(mixes);
+    notify("Refreshed Daily & Mood Mixes");
+  }, [allTracks, library.history, notify, tasteProfile]);
+
   const handleExportFullVault = useCallback(() => {
     const backup = buildFullVaultBackup({
       favorites: library.favorites,
@@ -1106,6 +1253,7 @@ export function TimeMachine() {
       favoriteArtists: library.favoriteArtists,
       customPlaylists,
       savedPlaylistIds,
+      pinnedItems,
       listeningStats: listeningStats.stats,
       tasteProfile,
       eqState: player.eqState,
@@ -1114,6 +1262,10 @@ export function TimeMachine() {
         crossfadeSeconds: player.crossfadeSeconds,
         sponsorBlockEnabled: player.sponsorBlockEnabled,
         dynamicColorEnabled,
+        closeToTray,
+        discordEnabled,
+        discordClientId,
+        localFolders,
       },
     });
     downloadVaultBackupFile(backup);
@@ -1121,13 +1273,18 @@ export function TimeMachine() {
       `Exported full vault (${library.favorites.length} favorites, ${customPlaylists.length} playlists)`
     );
   }, [
+    closeToTray,
     customPlaylists,
+    discordClientId,
+    discordEnabled,
     dynamicColorEnabled,
     library.favoriteArtists,
     library.favorites,
     library.history,
     listeningStats.stats,
+    localFolders,
     notify,
+    pinnedItems,
     player.crossfadeSeconds,
     player.eqState,
     player.sponsorBlockEnabled,
@@ -1152,11 +1309,22 @@ export function TimeMachine() {
         if (mode === "replace") {
           persistCustomPlaylists(vault.customPlaylists.slice(0, 120));
           setSavedPlaylistIds(vault.savedPlaylistIds);
+          if (vault.pinnedItems) {
+            setPinnedItems(vault.pinnedItems);
+            writePinnedItems(vault.pinnedItems);
+          }
         } else {
           const mergedPl = new Map(customPlaylists.map((p) => [p.id, p]));
           vault.customPlaylists.forEach((p) => mergedPl.set(p.id, p));
           persistCustomPlaylists(Array.from(mergedPl.values()).slice(0, 120));
           setSavedPlaylistIds((prev) => Array.from(new Set([...prev, ...vault.savedPlaylistIds])));
+          if (vault.pinnedItems?.length) {
+            const mergedPinned = new Map(pinnedItems.map((p) => [p.key, p]));
+            vault.pinnedItems.forEach((p) => mergedPinned.set(p.key, p));
+            const nextPinned = Array.from(mergedPinned.values()).slice(0, 32);
+            setPinnedItems(nextPinned);
+            writePinnedItems(nextPinned);
+          }
         }
 
         if (vault.listeningStats) {
@@ -1192,6 +1360,40 @@ export function TimeMachine() {
               /* optional */
             }
           }
+          if (typeof vault.preferences.closeToTray === "boolean") {
+            setCloseToTray(vault.preferences.closeToTray);
+            void setCloseToTrayPreference(vault.preferences.closeToTray);
+            try {
+              localStorage.setItem(CLOSE_TO_TRAY_STORAGE_KEY, String(vault.preferences.closeToTray));
+            } catch {
+              /* optional */
+            }
+          }
+          if (typeof vault.preferences.discordEnabled === "boolean") {
+            setDiscordEnabled(vault.preferences.discordEnabled);
+            try {
+              localStorage.setItem(DISCORD_ENABLED_STORAGE_KEY, String(vault.preferences.discordEnabled));
+            } catch {
+              /* optional */
+            }
+          }
+          if (typeof vault.preferences.discordClientId === "string") {
+            setDiscordClientId(vault.preferences.discordClientId);
+            try {
+              localStorage.setItem(DISCORD_CLIENT_ID_STORAGE_KEY, vault.preferences.discordClientId);
+            } catch {
+              /* optional */
+            }
+          }
+          if (Array.isArray(vault.preferences.localFolders)) {
+            const cleanFolders = vault.preferences.localFolders.filter((f): f is string => typeof f === "string");
+            setLocalFolders(cleanFolders);
+            try {
+              localStorage.setItem(LOCAL_FOLDERS_STORAGE_KEY, JSON.stringify(cleanFolders));
+            } catch {
+              /* optional */
+            }
+          }
         }
         notify(
           `${mode === "replace" ? "Restored" : "Merged"} full Rewind vault (${vault.favorites.length} favorites, ${vault.customPlaylists.length} playlists)`
@@ -1206,6 +1408,7 @@ export function TimeMachine() {
       listeningStats,
       notify,
       persistCustomPlaylists,
+      pinnedItems,
       player,
     ]
   );
@@ -1227,6 +1430,24 @@ export function TimeMachine() {
       navigate("playlists");
     },
     [navigate, selectPlaylistOnDemand]
+  );
+
+  const handleOpenPinnedItem = useCallback(
+    (item: PinnedItem) => {
+      if (item.kind === "artist") {
+        openArtist(item.artistName || item.title);
+      } else if (item.kind === "album") {
+        openAlbum({
+          id: item.id,
+          title: item.title,
+          artist: item.artistName || item.subtitle || "",
+          artworkUrl: item.cover,
+        });
+      } else {
+        openPlaylist(item.id);
+      }
+    },
+    [openAlbum, openArtist, openPlaylist]
   );
 
   const saveRecentSearch = useCallback((term: string) => {
@@ -1833,6 +2054,27 @@ export function TimeMachine() {
         if (savedPlaylists) setCustomPlaylists(JSON.parse(savedPlaylists));
         const savedTheme = localStorage.getItem("rewind-app-theme") as AppTheme | null;
         if (savedTheme) setTheme(savedTheme);
+        setPinnedItems(readPinnedItems());
+        const savedTray = localStorage.getItem(CLOSE_TO_TRAY_STORAGE_KEY);
+        const trayEnabled = savedTray !== "false";
+        setCloseToTray(trayEnabled);
+        void setCloseToTrayPreference(trayEnabled);
+        setDiscordEnabled(localStorage.getItem(DISCORD_ENABLED_STORAGE_KEY) === "true");
+        setDiscordClientId(localStorage.getItem(DISCORD_CLIENT_ID_STORAGE_KEY) || "");
+        const savedFoldersRaw = localStorage.getItem(LOCAL_FOLDERS_STORAGE_KEY);
+        const parsedFolders: string[] = savedFoldersRaw ? JSON.parse(savedFoldersRaw) : [];
+        if (Array.isArray(parsedFolders) && parsedFolders.length > 0) {
+          const cleanFolders = parsedFolders.filter((f): f is string => typeof f === "string");
+          setLocalFolders(cleanFolders);
+          const cachedLocalRaw = localStorage.getItem(LOCAL_TRACKS_CACHE_KEY);
+          if (cachedLocalRaw) {
+            const parsedLocal = JSON.parse(cachedLocalRaw);
+            if (Array.isArray(parsedLocal)) setLocalTracks(parsedLocal);
+          }
+          if (isTauriEnvironment()) {
+            void rescanLocalFoldersWithList(cleanFolders, true);
+          }
+        }
         const savedRecent = localStorage.getItem(RECENT_SEARCHES_KEY);
         if (savedRecent) {
           const parsedRecent = JSON.parse(savedRecent);
@@ -1871,7 +2113,7 @@ export function TimeMachine() {
       }
     }, 0);
     return () => window.clearTimeout(initTimer);
-  }, [syncDownloads]);
+  }, [rescanLocalFoldersWithList, syncDownloads]);
 
   const playerToggleRef = useRef(player.toggle);
   useEffect(() => {
@@ -2022,6 +2264,69 @@ export function TimeMachine() {
     };
   }, [dynamicColorEnabled, player.status, player.track, theme]);
 
+  // Daily & Mood Mixes generator (deterministic daily seed + cached local/radio blend)
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void loadOrBuildDailyMixes(allTracks, library.history, tasteProfile, false)
+        .then((mixes) => {
+          if (!cancelled) setDailyMixes(mixes);
+        })
+        .catch(() => {});
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [allTracks, library.history, tasteProfile]);
+
+  // Discord Rich Presence local IPC sync
+  useEffect(() => {
+    if (!isTauriEnvironment()) return;
+    if (!discordEnabled) {
+      void clearDiscordPresence();
+      const resetTimer = window.setTimeout(() => setDiscordStatusText(""), 0);
+      return () => window.clearTimeout(resetTimer);
+    }
+    if (!discordClientId.trim()) {
+      const msgTimer = window.setTimeout(
+        () => setDiscordStatusText("Enter numeric App ID"),
+        0
+      );
+      return () => window.clearTimeout(msgTimer);
+    }
+    if (!player.track?.title || player.status === "idle") return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void updateDiscordPresence({
+        clientId: discordClientId.trim(),
+        title: player.track.title,
+        artist: player.track.artist || "",
+        album: player.track.album || "",
+        artworkUrl: getTrackCoverUrl(player.track),
+        isPlaying: playing,
+        positionSeconds: player.position,
+        durationSeconds: player.duration,
+      }).then((res) => {
+        if (!cancelled && res) {
+          setDiscordStatusText(res.detail);
+        }
+      });
+    }, 450);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    discordEnabled,
+    discordClientId,
+    player.track,
+    player.status,
+    player.duration,
+    playing,
+    player.position,
+  ]);
+
   useEffect(
     () => () => {
       searchAbort.current?.abort();
@@ -2093,6 +2398,9 @@ export function TimeMachine() {
         curatedPlaylists={curatedPlaylists}
         favoritesCount={library.favorites.length}
         updateAvailable={appUpdates.status === "available"}
+        pinnedItems={pinnedItems}
+        onOpenPinnedItem={handleOpenPinnedItem}
+        onUnpinItem={handleUnpinItem}
         onNavigate={navigate}
         onOpenPlaylist={openPlaylist}
         onPlayPlaylist={playPlaylist}
@@ -2195,6 +2503,10 @@ export function TimeMachine() {
               onOpenDetails={setDetails}
               onOpenArtist={openArtist}
               onOpenAlbum={openAlbum}
+              dailyMixes={dailyMixes}
+              onRefreshDailyMixes={() => void handleRefreshDailyMixes()}
+              pinnedItems={pinnedItems}
+              onOpenPinnedItem={handleOpenPinnedItem}
             />
           )}
 
@@ -2236,6 +2548,16 @@ export function TimeMachine() {
               onImportPlaylists={(file) => void handleImportPlaylists(file)}
               onRefreshPlaylist={(id) => void handleRefreshPlaylist(id)}
               refreshingPlaylistId={refreshingPlaylistId}
+              isPinned={isItemPinned("playlist", activePlaylist.id)}
+              onTogglePinPlaylist={(pl) =>
+                togglePinItem({
+                  kind: "playlist",
+                  id: pl.id,
+                  title: pl.title,
+                  subtitle: `${pl.trackCount} tracks`,
+                  cover: pl.cover,
+                })
+              }
             />
           )}
 
@@ -2278,6 +2600,17 @@ export function TimeMachine() {
               isPlaying={playing}
               isFollowed={library.isArtistFollowed(selectedArtist)}
               onToggleFollowArtist={handleToggleFollowArtist}
+              isPinned={isItemPinned("artist", selectedArtist)}
+              onTogglePinArtist={(name, artworkUrl) =>
+                togglePinItem({
+                  kind: "artist",
+                  id: name,
+                  title: name,
+                  subtitle: "Artist Hub",
+                  cover: artworkUrl || artistFallbackCovers[name.toLowerCase()] || "",
+                  artistName: name,
+                })
+              }
               isSaved={isSaved}
               getDownloadStatus={getTrackDownloadStatus}
               onBack={goBack}
@@ -2307,6 +2640,17 @@ export function TimeMachine() {
               localTracks={recommendationPool}
               currentTrackVideoId={player.track?.videoId}
               isPlaying={playing}
+              isPinned={isItemPinned("album", `${selectedAlbum.id || ""}:${selectedAlbum.title}`)}
+              onTogglePinAlbum={(albumRef, resolvedCover) =>
+                togglePinItem({
+                  kind: "album",
+                  id: `${albumRef.id || ""}:${albumRef.title}`,
+                  title: albumRef.title,
+                  subtitle: albumRef.artist,
+                  cover: resolvedCover || albumRef.artworkUrl || "",
+                  artistName: albumRef.artist,
+                })
+              }
               isSaved={isSaved}
               getDownloadStatus={getTrackDownloadStatus}
               onBack={goBack}
@@ -2373,6 +2717,12 @@ export function TimeMachine() {
               onOpenArtist={openArtist}
               onOpenAlbum={openAlbum}
               onPlayLikedRadio={playLikedRadio}
+              localTracks={localTracks}
+              localFolders={localFolders}
+              scanningLocal={scanningLocal}
+              onAddLocalFolder={() => void handleAddLocalFolder()}
+              onRemoveLocalFolder={(folder) => void handleRemoveLocalFolder(folder)}
+              onRescanLocalFolders={() => void rescanLocalFoldersWithList(localFolders, false)}
             />
           )}
 
@@ -2438,8 +2788,9 @@ export function TimeMachine() {
           {view === "stats" && (
             <StatsView
               stats={listeningStats.stats}
-              tracks={[...allTracks, ...customPlaylists.flatMap((playlist) => playlist.tracks)]}
+              tracks={[...allTracks, ...localTracks, ...customPlaylists.flatMap((playlist) => playlist.tracks)]}
               onOpenArtist={openArtist}
+              onNotify={notify}
             />
           )}
 
@@ -2486,6 +2837,43 @@ export function TimeMachine() {
                 }
                 notify(enabled ? "Dynamic album-art colors enabled" : "Using fixed theme colors");
               }}
+              closeToTray={closeToTray}
+              onSetCloseToTray={(enabled) => {
+                setCloseToTray(enabled);
+                void setCloseToTrayPreference(enabled);
+                try {
+                  localStorage.setItem(CLOSE_TO_TRAY_STORAGE_KEY, String(enabled));
+                } catch {
+                  /* optional */
+                }
+                notify(enabled ? "Closing window keeps Rewind in System Tray" : "Closing window will quit Rewind");
+              }}
+              discordEnabled={discordEnabled}
+              onSetDiscordEnabled={(enabled) => {
+                setDiscordEnabled(enabled);
+                try {
+                  localStorage.setItem(DISCORD_ENABLED_STORAGE_KEY, String(enabled));
+                } catch {
+                  /* optional */
+                }
+                if (!enabled) void clearDiscordPresence();
+                notify(enabled ? "Discord Rich Presence enabled" : "Discord Rich Presence disabled");
+              }}
+              discordClientId={discordClientId}
+              onSetDiscordClientId={(nextId) => {
+                setDiscordClientId(nextId);
+                try {
+                  localStorage.setItem(DISCORD_CLIENT_ID_STORAGE_KEY, nextId);
+                } catch {
+                  /* optional */
+                }
+              }}
+              discordStatusText={discordStatusText}
+              localFolders={localFolders}
+              localTracksCount={localTracks.length}
+              scanningLocal={scanningLocal}
+              onAddLocalFolder={() => void handleAddLocalFolder()}
+              onRescanLocalFolders={() => void rescanLocalFoldersWithList(localFolders, false)}
               onExportFullVault={handleExportFullVault}
               onImportFullVault={(file, mode) => void handleImportFullVault(file, mode)}
               appUpdates={appUpdates}
@@ -2727,6 +3115,7 @@ export function TimeMachine() {
           setQueueOpen(true);
         }}
         onOpenArtist={openArtist}
+        onNotify={notify}
       />
 
       {/* COMMAND PALETTE (Ctrl+K) */}

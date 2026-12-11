@@ -41,6 +41,6 @@ export function isTimeTrack(input: unknown): input is TimeTrack {
   if (cover.startsWith("/time/") || cover === "") return !cover.includes("..");
   try {
     const url = new URL(cover);
-    return ["https:", "http:"].includes(url.protocol);
+    return ["https:", "http:", "asset:"].includes(url.protocol);
   } catch { return false; }
 }
