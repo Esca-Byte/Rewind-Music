@@ -101,6 +101,7 @@ export function LyricsOverlay({
   const [translateError, setTranslateError] = useState<string>("");
 
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!trackKey) return;
@@ -233,20 +234,37 @@ export function LyricsOverlay({
 
   useEffect(() => {
     if (!open || activeIndex < 0) return;
-    activeLineRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    activeLineRef.current?.scrollIntoView({
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+      block: "center",
+    });
   }, [open, activeIndex]);
+
+  useEffect(() => {
+    if (!open) return;
+    const previousFocus = document.activeElement as HTMLElement | null;
+    closeButtonRef.current?.focus();
+    return () => {
+      previousFocus?.focus?.();
+    };
+  }, [open]);
 
   if (!open) return null;
 
   const coverUrl = getTrackCoverUrl(track);
   const progressPct = duration > 0 ? Math.min(100, Math.max(0, (position / duration) * 100)) : 0;
+  const hasSyncedLyrics = !isLoading && lyricsState.synced.length > 0;
+  const hasAnyLyrics = hasSyncedLyrics || Boolean(!isLoading && lyricsState.plain);
 
   return (
     <div
       className="lyrics-theater-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={`Now playing lyrics for ${track.title}`}
+      aria-label={`Lyrics theater for ${track.title}`}
     >
       <div
         className="lyrics-theater-ambient"
@@ -255,139 +273,206 @@ export function LyricsOverlay({
       />
       <div className="lyrics-theater-shell">
         <header className="lyrics-theater-header">
-          <span className="lyrics-theater-badge">
-            <ScrollText size={14} /> SYNCED LYRICS THEATER
-          </span>
-          <div className="lyrics-toolbar-controls">
-            <div className="lyrics-offset-pill" role="group" aria-label="Lyrics sync offset">
-              <button type="button" onClick={() => adjustOffset(-0.25)} title="Delay lyrics 0.25s">
-                <Minus size={12} />
-              </button>
-              <span>{syncOffset > 0 ? `+${syncOffset.toFixed(2)}s` : `${syncOffset.toFixed(2)}s`}</span>
-              <button type="button" onClick={() => adjustOffset(0.25)} title="Advance lyrics 0.25s">
-                <Plus size={12} />
-              </button>
-              {syncOffset !== 0 && (
-                <button type="button" onClick={resetOffset} title="Reset sync offset">
-                  <RotateCcw size={11} />
-                </button>
-              )}
-            </div>
-            {canRomanize && (
-              <button
-                type="button"
-                className={`lyrics-tool-chip ${showRomanized ? "active" : ""}`}
-                onClick={() => setShowRomanized((v) => !v)}
-                title="Show offline phonetic romanization"
-              >
-                <Sparkles size={13} /> Romanize
-              </button>
+          <div className="lyrics-theater-title-row">
+            <span className="lyrics-theater-badge">
+              <ScrollText size={14} aria-hidden="true" />
+              <span>Lyrics</span>
+            </span>
+            {!isLoading && hasAnyLyrics && (
+              <span className="lyrics-mode-pill">
+                {hasSyncedLyrics ? "Synced · LRCLIB" : "Plain lyrics"}
+              </span>
             )}
-            <button
-              type="button"
-              className={`lyrics-tool-chip ${showTranslated ? "active" : ""}`}
-              onClick={() => void toggleTranslate()}
-              disabled={translating || isLoading || (!lyricsState.synced.length && !lyricsState.plain)}
-              title="Translate lyrics to English (online service)"
-            >
-              <Languages size={13} /> {translating ? "Translating…" : showTranslated ? "Translated" : "Translate (Online)"}
-            </button>
           </div>
           <button
+            ref={closeButtonRef}
             type="button"
-            className="icon-button lyrics-theater-close"
+            className="lyrics-theater-close"
             onClick={onClose}
             aria-label="Close lyrics theater"
           >
-            <X size={20} />
+            <span>Close</span>
+            <kbd aria-hidden="true">Esc</kbd>
+            <X size={16} aria-hidden="true" />
           </button>
         </header>
 
         <div className="lyrics-theater-grid">
-          <section className="lyrics-theater-left">
-            <div className="lyrics-theater-cover">
-              <Artwork track={track} eager />
-            </div>
-            <div className="lyrics-theater-meta">
-              <h2>{track.title}</h2>
-              {onOpenArtist ? (
+          <section className="lyrics-theater-left" aria-label="Current track controls">
+            <div className="lyrics-theater-player-card">
+              <div className="lyrics-theater-cover">
+                <Artwork track={track} eager />
+              </div>
+              <div className="lyrics-theater-meta">
+                <h2>{track.title}</h2>
+                {onOpenArtist ? (
+                  <button
+                    type="button"
+                    className="lyrics-artist-link"
+                    onClick={() => {
+                      onOpenArtist(track.artist);
+                      onClose();
+                    }}
+                  >
+                    {track.artist}
+                  </button>
+                ) : (
+                  <p>{track.artist}</p>
+                )}
+                {(track.album || track.genre) && (
+                  <small>
+                    {track.album}
+                    {track.album && track.genre ? " · " : ""}
+                    {track.genre || ""}
+                  </small>
+                )}
+              </div>
+
+              <div className="lyrics-theater-timeline">
+                <span>{clock(position)}</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={duration || 1}
+                  value={Math.min(position, duration || 1)}
+                  onChange={(event) => onSeek(Number(event.target.value))}
+                  style={{ "--played": `${progressPct}%` } as React.CSSProperties}
+                  aria-label="Seek track position"
+                />
+                <span>{clock(duration)}</span>
+              </div>
+
+              <div className="lyrics-theater-controls">
                 <button
                   type="button"
-                  className="lyrics-artist-link"
-                  onClick={() => {
-                    onOpenArtist(track.artist);
-                    onClose();
-                  }}
+                  className={`icon-button ${isSaved ? "saved" : ""}`}
+                  onClick={() => onToggleFavorite(track)}
+                  aria-label={isSaved ? "Remove from collection" : "Save to collection"}
+                  aria-pressed={isSaved}
+                  title={isSaved ? "Remove from collection" : "Save to collection"}
                 >
-                  {track.artist}
+                  <Heart size={18} fill={isSaved ? "currentColor" : "none"} />
                 </button>
-              ) : (
-                <p>{track.artist}</p>
-              )}
-              <small>
-                {track.album}
-                {track.genre ? ` · ${track.genre}` : ""}
-              </small>
-            </div>
-
-            <div className="lyrics-theater-timeline">
-              <span>{clock(position)}</span>
-              <input
-                type="range"
-                min={0}
-                max={duration || 1}
-                value={Math.min(position, duration || 1)}
-                onChange={(event) => onSeek(Number(event.target.value))}
-                style={{ "--played": `${progressPct}%` } as React.CSSProperties}
-                aria-label="Seek track position"
-              />
-              <span>{clock(duration)}</span>
-            </div>
-
-            <div className="lyrics-theater-controls">
-              <button
-                type="button"
-                className={`icon-button ${isSaved ? "saved" : ""}`}
-                onClick={() => onToggleFavorite(track)}
-                title={isSaved ? "Remove from collection" : "Save to collection"}
-              >
-                <Heart size={18} fill={isSaved ? "currentColor" : "none"} />
-              </button>
-              <button type="button" className="icon-button" onClick={() => onPrevious()} aria-label="Previous">
-                <SkipBack size={20} fill="currentColor" />
-              </button>
-              <button type="button" className="main-play-button" onClick={() => onTogglePlay()} aria-label={playing ? "Pause" : "Play"}>
-                {playing ? <Pause size={21} fill="currentColor" /> : <Play size={21} fill="currentColor" />}
-              </button>
-              <button type="button" className="icon-button" onClick={() => onNext()} aria-label="Next">
-                <SkipForward size={20} fill="currentColor" />
-              </button>
-              <button
-                type="button"
-                className="icon-button"
-                onClick={() => onStartRadio(track)}
-                title="Start Song Radio"
-              >
-                <Radio size={18} />
-              </button>
-              {track.videoId && (
-                <button
-                  type="button"
-                  className="icon-button"
-                  onClick={() => onDownload(track)}
-                  title="Download offline"
-                >
-                  <ArrowDownToLine size={18} />
-                </button>
-              )}
+                <div className="lyrics-transport-main">
+                  <button
+                    type="button"
+                    className="icon-button"
+                    onClick={() => onPrevious()}
+                    aria-label="Previous track"
+                  >
+                    <SkipBack size={20} fill="currentColor" />
+                  </button>
+                  <button
+                    type="button"
+                    className="main-play-button"
+                    onClick={() => onTogglePlay()}
+                    aria-label={playing ? "Pause playback" : "Resume playback"}
+                  >
+                    {playing ? <Pause size={21} fill="currentColor" /> : <Play size={21} fill="currentColor" />}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    onClick={() => onNext()}
+                    aria-label="Next track"
+                  >
+                    <SkipForward size={20} fill="currentColor" />
+                  </button>
+                </div>
+                <div className="lyrics-transport-actions">
+                  <button
+                    type="button"
+                    className="icon-button"
+                    onClick={() => onStartRadio(track)}
+                    aria-label="Start song radio"
+                    title="Start Song Radio"
+                  >
+                    <Radio size={18} />
+                  </button>
+                  {track.videoId && (
+                    <button
+                      type="button"
+                      className="icon-button"
+                      onClick={() => onDownload(track)}
+                      aria-label="Download track offline"
+                      title="Download offline"
+                    >
+                      <ArrowDownToLine size={18} />
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           </section>
 
           <section className="lyrics-theater-right" aria-label="Lyrics lines">
-            {translateError && <p className="lyrics-translate-error">{translateError}</p>}
+            {hasAnyLyrics && (
+              <div className="lyrics-theater-toolbar" role="toolbar" aria-label="Lyrics tools">
+                {hasSyncedLyrics && (
+                  <div className="lyrics-offset-pill" role="group" aria-label="Lyrics sync offset">
+                    <span className="lyrics-offset-label">Sync</span>
+                    <button
+                      type="button"
+                      onClick={() => adjustOffset(-0.25)}
+                      aria-label="Delay lyrics by 0.25 seconds"
+                      title="Delay lyrics 0.25s"
+                    >
+                      <Minus size={14} />
+                    </button>
+                    <span className="lyrics-offset-value">
+                      {syncOffset > 0 ? `+${syncOffset.toFixed(2)}s` : `${syncOffset.toFixed(2)}s`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => adjustOffset(0.25)}
+                      aria-label="Advance lyrics by 0.25 seconds"
+                      title="Advance lyrics 0.25s"
+                    >
+                      <Plus size={14} />
+                    </button>
+                    {syncOffset !== 0 && (
+                      <button
+                        type="button"
+                        onClick={resetOffset}
+                        aria-label="Reset lyrics sync offset"
+                        title="Reset sync offset"
+                      >
+                        <RotateCcw size={13} />
+                      </button>
+                    )}
+                  </div>
+                )}
+                <div className="lyrics-tool-actions">
+                  {canRomanize && (
+                    <button
+                      type="button"
+                      className={`lyrics-tool-chip ${showRomanized ? "active" : ""}`}
+                      onClick={() => setShowRomanized((v) => !v)}
+                      aria-pressed={showRomanized}
+                      title="Show offline phonetic romanization"
+                    >
+                      <Sparkles size={14} aria-hidden="true" />
+                      <span>Romanize</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`lyrics-tool-chip ${showTranslated ? "active" : ""}`}
+                    onClick={() => void toggleTranslate()}
+                    disabled={translating || isLoading || !hasAnyLyrics}
+                    aria-pressed={showTranslated}
+                    title="Translate lyrics to English (online service)"
+                  >
+                    <Languages size={14} aria-hidden="true" />
+                    <span>{translating ? "Translating…" : showTranslated ? "Translated" : "Translate"}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+            {translateError && <p className="lyrics-translate-error" role="alert">{translateError}</p>}
             {isLoading ? (
               <div className="lyrics-theater-empty">
-                <LoaderCircle size={22} className="spinner" />
+                <LoaderCircle size={24} className="spinner" />
                 <p>Fetching synced lyrics…</p>
               </div>
             ) : lyricsState.synced.length > 0 ? (
@@ -403,6 +488,7 @@ export function LyricsOverlay({
                       ref={isActive ? activeLineRef : null}
                       type="button"
                       className={`lyrics-theater-line ${isActive ? "is-active" : ""} ${isPast ? "is-past" : ""}`}
+                      aria-current={isActive ? "true" : undefined}
                       onClick={() => onSeek(Math.max(0, line.time - syncOffset))}
                       title={`Jump to ${clock(Math.max(0, line.time - syncOffset))}`}
                     >
@@ -416,7 +502,7 @@ export function LyricsOverlay({
                 })}
               </div>
             ) : lyricsState.plain ? (
-              <div className="lyrics-theater-scroll">
+              <div className="lyrics-theater-scroll is-plain-lyrics">
                 {lyricsState.plain.split("\n").map((line, index) => {
                   const rom = showRomanized ? romanizeLyricLine(line) : "";
                   const trans = showTranslated && translatedLines ? translatedLines[index] : "";
@@ -433,7 +519,7 @@ export function LyricsOverlay({
               </div>
             ) : (
               <div className="lyrics-theater-empty">
-                <ScrollText size={28} />
+                <ScrollText size={28} aria-hidden="true" />
                 <p>No synced lyrics found for this track yet.</p>
                 <small>Try playing the official studio recording for best LRCLIB matches.</small>
               </div>

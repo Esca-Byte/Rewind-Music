@@ -56,7 +56,7 @@ export function writeCachedLyricsTranslation(cacheKey: string, lines: string[]):
   }
 }
 
-// ---------- Offline Multi-Script Romanization (Korean Hangul, Japanese Kana, Hindi Devanagari, Cyrillic) ----------
+// ---------- Offline Multi-Script Romanization (Korean Hangul, Japanese Kana, Hindi Devanagari, Punjabi Gurmukhi, Cyrillic) ----------
 
 const HANGUL_INITIAL = [
   "g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h",
@@ -101,6 +101,31 @@ const DEVANAGARI_MATRAS: Record<string, string> = {
   "ा": "aa", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo", "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "्": "", "ं": "n", "ँ": "n", "ः": "h",
 };
 
+const GURMUKHI_VOWELS: Record<string, string> = {
+  "ਅ": "a", "ਆ": "aa", "ਇ": "i", "ਈ": "ee", "ਉ": "u", "ਊ": "oo", "ਏ": "e", "ਐ": "ai", "ਓ": "o", "ਔ": "au",
+  "ੲ": "i", "ੳ": "u", "ੴ": "ik onkar",
+};
+
+const GURMUKHI_CONSONANTS: Record<string, string> = {
+  "ਕ": "k", "ਖ": "kh", "ਗ": "g", "ਘ": "gh", "ਙ": "ng",
+  "ਚ": "ch", "ਛ": "chh", "ਜ": "j", "ਝ": "jh", "ਞ": "ny",
+  "ਟ": "t", "ਠ": "th", "ਡ": "d", "ਢ": "dh", "ਣ": "n",
+  "ਤ": "t", "ਥ": "th", "ਦ": "d", "ਧ": "dh", "ਨ": "n",
+  "ਪ": "p", "ਫ": "ph", "ਬ": "b", "ਭ": "bh", "ਮ": "m",
+  "ਯ": "y", "ਰ": "r", "ਲ": "l", "ਵ": "v", "ੜ": "r",
+  "ਸ": "s", "ਹ": "h",
+  "ਸ਼": "sh", "ਖ਼": "kh", "ਗ਼": "gh", "ਜ਼": "z", "ਫ਼": "f", "ਲ਼": "l",
+};
+
+const GURMUKHI_NUKTA_PAIRS: Record<string, string> = {
+  "ਸ": "sh", "ਖ": "kh", "ਗ": "gh", "ਜ": "z", "ਫ": "f", "ਲ": "l",
+};
+
+const GURMUKHI_MATRAS: Record<string, string> = {
+  "ਾ": "aa", "ਿ": "i", "ੀ": "ee", "ੁ": "u", "ੂ": "oo", "ੇ": "e", "ੈ": "ai", "ੋ": "o", "ੌ": "au",
+  "੍": "", "ੰ": "n", "ਂ": "n", "ਁ": "n", "ਃ": "h",
+};
+
 const CYRILLIC_MAP: Record<string, string> = {
   "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "yo", "ж": "zh", "з": "z", "и": "i",
   "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t",
@@ -112,11 +137,11 @@ const CYRILLIC_MAP: Record<string, string> = {
  * Checks whether a lyric line contains non-Latin script characters where romanization helps.
  */
 export function hasRomanizableScript(text: string): boolean {
-  return /[\uAC00-\uD7A3\u3040-\u30FF\u0900-\u097F\u0400-\u04FF]/.test(text);
+  return /[\uAC00-\uD7A3\u3040-\u30FF\u0900-\u097F\u0A00-\u0A7F\u0400-\u04FF]/.test(text);
 }
 
 /**
- * Instant offline client-side romanization for Korean Hangul, Japanese Kana, Hindi Devanagari, and Cyrillic.
+ * Instant offline client-side romanization for Korean Hangul, Japanese Kana, Hindi Devanagari, Punjabi Gurmukhi, and Cyrillic.
  */
 export function romanizeLyricLine(input: string): string {
   if (!hasRomanizableScript(input)) return "";
@@ -157,6 +182,47 @@ export function romanizeLyricLine(input: string): string {
     }
     if (DEVANAGARI_MATRAS[ch] !== undefined) {
       out += DEVANAGARI_MATRAS[ch];
+      continue;
+    }
+
+    if (GURMUKHI_VOWELS[ch]) {
+      out += GURMUKHI_VOWELS[ch];
+      continue;
+    }
+    if (ch === "\u0A71") {
+      // Gurmukhi addak geminates the following consonant.
+      const next = chars[i + 1];
+      const base = next ? GURMUKHI_CONSONANTS[next] : "";
+      if (base) out += base[0];
+      continue;
+    }
+    if (GURMUKHI_CONSONANTS[ch]) {
+      let base = GURMUKHI_CONSONANTS[ch];
+      let nextIdx = i + 1;
+      if (chars[nextIdx] === "\u0A3C") {
+        base = GURMUKHI_NUKTA_PAIRS[ch] || base;
+        nextIdx += 1;
+      }
+      const next = chars[nextIdx];
+      if (next && (next === "\u0A70" || next === "\u0A02" || next === "\u0A01")) {
+        out += base + "a" + GURMUKHI_MATRAS[next];
+        i = nextIdx;
+      } else if (next && next in GURMUKHI_MATRAS) {
+        out += base + GURMUKHI_MATRAS[next];
+        i = nextIdx;
+      } else {
+        const nextCode = next ? next.charCodeAt(0) : 0;
+        const nextIsGurmukhiBody =
+          next === "\u0A71" ||
+          (nextCode >= 0x0a15 && nextCode <= 0x0a39) ||
+          (nextCode >= 0x0a59 && nextCode <= 0x0a5e);
+        out += base + (nextIsGurmukhiBody ? "a" : "");
+        i = nextIdx - 1;
+      }
+      continue;
+    }
+    if (GURMUKHI_MATRAS[ch] !== undefined) {
+      out += GURMUKHI_MATRAS[ch];
       continue;
     }
 

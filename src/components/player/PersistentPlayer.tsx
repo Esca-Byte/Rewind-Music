@@ -133,6 +133,7 @@ export function PersistentPlayer({
   onCancelSleepTimer,
 }: PersistentPlayerProps) {
   const [sleepMenuOpen, setSleepMenuOpen] = React.useState(false);
+  const [selectedSleepMinutes, setSelectedSleepMinutes] = React.useState<SleepTimerMinutes | null>(null);
   const [hoverRatio, setHoverRatio] = React.useState<number | null>(null);
   const [fftLevels, setFftLevels] = React.useState<number[] | null>(null);
   const [sourceMenuOpen, setSourceMenuOpen] = React.useState(false);
@@ -164,8 +165,15 @@ export function PersistentPlayer({
     const onDown = (event: PointerEvent) => {
       if (!sourceControlRef.current?.contains(event.target as Node)) setSourceMenuOpen(false);
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSourceMenuOpen(false);
+    };
     document.addEventListener("pointerdown", onDown);
-    return () => document.removeEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [sourceMenuOpen]);
 
   const waveformBars = React.useMemo(() => {
@@ -456,27 +464,33 @@ export function PersistentPlayer({
           </button>
           {sourceMenuOpen && (
             <div className="sleep-timer-menu source-quality-menu" role="dialog" aria-label="Stream source and quality">
-              <strong>
-                {streamMeta
-                  ? `${streamMeta.provider} · ${streamMeta.bitrateKbps} kbps ${streamMeta.codec}`
-                  : "Audio Stream Sources"}
-              </strong>
+              <div className="sleep-timer-menu-header">
+                <strong>Audio stream</strong>
+                <span className="sleep-timer-menu-hint">
+                  {streamMeta ? `${streamMeta.bitrateKbps}k ${streamMeta.codec}` : "Auto"}
+                </span>
+              </div>
               {altLoading ? (
                 <span className="source-menu-note">Probing available audio providers…</span>
               ) : altStreams.length > 0 ? (
-                altStreams.map((cand, idx) => (
-                  <button
-                    key={`${cand.provider}-${idx}`}
-                    type="button"
-                    className={streamMeta?.provider === cand.provider && streamMeta?.codec === cand.codec ? "is-active-timer" : ""}
-                    onClick={() => {
-                      onSwitchStreamSource?.(cand);
-                      setSourceMenuOpen(false);
-                    }}
-                  >
-                    {cand.provider} · {cand.bitrateKbps}k {cand.codec}
-                  </button>
-                ))
+                altStreams.map((cand, idx) => {
+                  const isCurrent =
+                    streamMeta?.provider === cand.provider && streamMeta?.codec === cand.codec;
+                  return (
+                    <button
+                      key={`${cand.provider}-${idx}`}
+                      type="button"
+                      className={isCurrent ? "is-active-timer" : ""}
+                      onClick={() => {
+                        onSwitchStreamSource?.(cand);
+                        setSourceMenuOpen(false);
+                      }}
+                    >
+                      <span>{cand.provider} · {cand.bitrateKbps}k {cand.codec}</span>
+                      {isCurrent && <Check size={15} aria-hidden="true" />}
+                    </button>
+                  );
+                })
               ) : (
                 <span className="source-menu-note">Using optimal cached audio stream.</span>
               )}
@@ -554,47 +568,63 @@ export function PersistentPlayer({
               role="dialog"
               aria-label="Sleep timer options"
             >
-              <strong aria-live="polite">
-                {sleepTimerStopAfterCurrent
-                  ? "Stops after track"
-                  : sleepTimerIsFading
-                  ? `Fading out · ${sleepClock}`
-                  : sleepTimerActive
-                  ? `Stops in ${sleepClock}`
-                  : "Sleep timer"}
-              </strong>
+              <div className="sleep-timer-menu-header">
+                <strong>
+                  <Clock3 size={15} aria-hidden="true" />
+                  <span>Sleep timer</span>
+                </strong>
+                <span className="sleep-timer-menu-hint" aria-live="polite">
+                  {sleepTimerStopAfterCurrent
+                    ? "After track"
+                    : sleepTimerIsFading
+                    ? `Fading · ${sleepClock}`
+                    : sleepTimerActive
+                    ? `${sleepClock} left`
+                    : "10s fade-out"}
+                </span>
+              </div>
               <button
                 type="button"
                 className={sleepTimerStopAfterCurrent ? "is-active-timer" : ""}
                 onClick={() => {
+                  setSelectedSleepMinutes(null);
                   onStartSleepStopAfterCurrent();
                   setSleepMenuOpen(false);
                 }}
               >
-                End of current track
+                <span>End of current track</span>
+                {sleepTimerStopAfterCurrent && <Check size={15} aria-hidden="true" />}
               </button>
-              {sleepTimerDurations.map((minutes) => (
-                <button
-                  key={minutes}
-                  type="button"
-                  onClick={() => {
-                    onStartSleepTimer(minutes);
-                    setSleepMenuOpen(false);
-                  }}
-                >
-                  {minutes} minutes
-                </button>
-              ))}
+              {sleepTimerDurations.map((minutes) => {
+                const isSelected =
+                  sleepTimerActive && !sleepTimerStopAfterCurrent && selectedSleepMinutes === minutes;
+                return (
+                  <button
+                    key={minutes}
+                    type="button"
+                    className={isSelected ? "is-active-timer" : ""}
+                    onClick={() => {
+                      setSelectedSleepMinutes(minutes);
+                      onStartSleepTimer(minutes);
+                      setSleepMenuOpen(false);
+                    }}
+                  >
+                    <span>{minutes} minutes</span>
+                    {isSelected && <Check size={15} aria-hidden="true" />}
+                  </button>
+                );
+              })}
               {sleepTimerActive && (
                 <button
                   type="button"
                   className="sleep-timer-cancel"
                   onClick={() => {
+                    setSelectedSleepMinutes(null);
                     onCancelSleepTimer();
                     setSleepMenuOpen(false);
                   }}
                 >
-                  Cancel timer
+                  <span>Cancel sleep timer</span>
                 </button>
               )}
             </div>
