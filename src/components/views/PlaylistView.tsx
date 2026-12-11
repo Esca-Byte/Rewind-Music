@@ -131,12 +131,9 @@ export function PlaylistView({
     <>
       <div className="page-intro">
         <div>
-          <p className="overline">YOUR SOUNDTRACKS</p>
-          <h1>
-            Playlists<em>.</em>
-          </h1>
+          <h1>Playlists</h1>
           <p className="intro-description">
-            Stream curated YouTube mixes or create and play your custom collections.
+            Stream curated mixes, live Smart Auto-Playlists, or build your own custom collections.
           </p>
         </div>
         <div className="page-intro-actions">

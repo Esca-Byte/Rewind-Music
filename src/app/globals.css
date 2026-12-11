@@ -7358,3 +7358,357 @@ body:has(.mini-player-window) {
   align-items: center;
   gap: 8px;
 }
+
+/* ==========================================================================
+   PHASE 2: REFINED OPERATE-MODE UI REDESIGN (UNIFIED SANS, QUICK PICKS, TACTILE STATES)
+   ========================================================================== */
+
+/* 1. Single unified UI sans typography & tabular numerals everywhere */
+.rewind-app {
+  font-family: var(--font-ui), system-ui, -apple-system, sans-serif;
+}
+
+.rewind-app .page-intro h1,
+.rewind-app .section-header h2,
+.rewind-app .featured-hero-info h2,
+.rewind-app .discover-playlist-info h3,
+.rewind-app .playlist-hero-body h2,
+.rewind-app .empty-state h2,
+.rewind-app .empty-downloads-state h3,
+.rewind-app .memory-day-heading h2,
+.rewind-app .dialog-title,
+.rewind-app .artist-hero-copy h1 {
+  font-family: var(--font-ui), system-ui, -apple-system, sans-serif !important;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+}
+
+.rewind-app .page-intro h1,
+.rewind-app .artist-hero-copy h1 {
+  font-size: clamp(24px, 2.3vw, 31px) !important;
+}
+
+.rewind-app .intro-description {
+  margin-top: 6px !important;
+  font-size: 13px !important;
+  max-width: 66ch;
+}
+
+.rewind-app .page-intro {
+  margin-bottom: 20px;
+}
+
+.rewind-app .rewind-footer > span:first-child {
+  font-family: var(--font-ui), system-ui, sans-serif !important;
+  font-style: normal;
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+
+.rewind-app .row-length,
+.rewind-app .row-year,
+.rewind-app .small-count,
+.rewind-app .player-timeline > span,
+.rewind-app .quick-pick-dur,
+.rewind-app .home-rail-times,
+.rewind-app .stats-overview-grid strong {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 2. Consistent control & button vocabulary + tactile states */
+.rewind-app .primary-button,
+.rewind-app .quiet-button {
+  border-radius: 8px;
+  min-height: 36px;
+  padding-inline: 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease, filter 0.15s ease;
+}
+
+.rewind-app .primary-button:active:not(:disabled),
+.rewind-app .quiet-button:active:not(:disabled),
+.rewind-app .icon-button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.rewind-app .icon-button {
+  border-radius: 8px;
+  width: 34px;
+  height: 34px;
+}
+
+.rewind-app .icon-button.enabled {
+  background: color-mix(in srgb, var(--era-accent) 13%, transparent);
+}
+
+.rewind-app .recording-row {
+  border-radius: 8px;
+  transition: background 0.14s ease;
+}
+
+/* 3. Theme-safe surfaces for Empty States, Skeletons, Pickers & Banners (fixes dark theme legibility) */
+.rewind-app .empty-state {
+  min-height: 240px;
+  border-radius: 12px;
+  border: 1px dashed var(--line);
+  background: color-mix(in srgb, var(--surface-card) 65%, transparent);
+  color: var(--muted);
+}
+
+.rewind-app .empty-state h2,
+.rewind-app .empty-state h3 {
+  color: var(--ink);
+  font-size: 19px;
+}
+
+.rewind-app .empty-state p {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.rewind-app .search-skeletons > div {
+  border-bottom-color: var(--line);
+}
+
+.rewind-app .search-skeletons i,
+.rewind-app .search-skeletons span,
+.rewind-app .search-skeletons b {
+  background: linear-gradient(
+    110deg,
+    color-mix(in srgb, var(--surface-card) 72%, var(--line)) 10%,
+    color-mix(in srgb, var(--surface-card) 95%, transparent) 30%,
+    color-mix(in srgb, var(--surface-card) 72%, var(--line)) 50%
+  );
+  background-size: 300% 100%;
+  animation: shimmer 1.4s infinite;
+}
+
+.rewind-app .memory-date-picker {
+  border-color: var(--line);
+  background: var(--surface-card);
+  border-radius: 12px;
+  color: var(--ink);
+  margin: 18px 0 24px;
+  padding: 15px 18px;
+}
+
+.rewind-app .memory-date-picker strong {
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.rewind-app .memory-date-picker span {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.rewind-app .memory-date-picker input {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.rewind-app .memory-day-heading > span {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.rewind-app .download-folder-banner {
+  border-color: var(--line);
+  background: var(--surface-card);
+  border-radius: 12px;
+}
+
+.rewind-app .download-folder-info strong,
+.rewind-app .download-meta strong {
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.rewind-app .download-folder-info .folder-path,
+.rewind-app .download-meta small {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.rewind-app .download-item {
+  border-bottom-color: var(--line);
+}
+
+.rewind-app .download-item:hover {
+  background: var(--hover-bg);
+}
+
+.rewind-app .open-folder-button {
+  background: var(--era-accent);
+  color: #ffffff;
+  border-radius: 8px;
+}
+
+.rewind-app .sync-folder-button {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--ink);
+  border-radius: 8px;
+}
+
+/* 4. Streamlined Home Featured Hero & 3-Column Quick Picks Grid */
+.rewind-app .explore-featured-hero.home-hero {
+  border-radius: 16px;
+  padding: 20px 24px;
+  gap: 24px;
+  margin-bottom: 24px;
+}
+
+.rewind-app .featured-hero-media {
+  width: 168px;
+  height: 168px;
+  border-radius: 12px;
+}
+
+.rewind-app .featured-hero-info h2 {
+  font-size: clamp(24px, 2.2vw, 32px) !important;
+}
+
+.rewind-app .featured-hero-info p {
+  font-size: 13px;
+}
+
+.home-quick-picks-shelf {
+  margin-bottom: 28px;
+}
+
+.quick-picks-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 1120px) {
+  .quick-picks-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .quick-picks-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.quick-pick-tile {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 11px 8px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-card) 86%, transparent);
+  text-align: left;
+  min-width: 0;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+
+.quick-pick-tile:hover {
+  border-color: var(--era-accent);
+  background: var(--surface-card-hover);
+  transform: translateY(-1px);
+}
+
+.quick-pick-tile.is-active {
+  border-color: var(--era-accent);
+  background: color-mix(in srgb, var(--era-accent) 11%, var(--surface-card));
+}
+
+.quick-pick-art {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  flex: 0 0 46px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.quick-pick-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.quick-pick-play-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.48);
+  color: #ffffff;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.quick-pick-tile:hover .quick-pick-play-overlay,
+.quick-pick-tile.is-active .quick-pick-play-overlay {
+  opacity: 1;
+}
+
+.quick-pick-copy {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.quick-pick-copy strong {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-pick-tile.is-active .quick-pick-copy strong {
+  color: var(--era-accent);
+}
+
+.quick-pick-copy small {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-pick-dur {
+  font: 500 11px/1 var(--font-code), monospace;
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+
+/* 5. Sidebar & Topbar Operate-Mode Precision */
+.rewind-app .sidebar-link {
+  padding: 9px 11px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.rewind-app .sidebar-label {
+  font-family: var(--font-ui), sans-serif;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.rewind-app .global-search {
+  border-radius: 9px;
+}
+
+.rewind-app .settings-section {
+  border-radius: 14px;
+}

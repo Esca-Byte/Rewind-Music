@@ -56,9 +56,8 @@ export function StatsView({ stats, tracks, onOpenArtist }: StatsViewProps) {
     <>
       <div className="page-intro">
         <div>
-          <p className="overline">YOUR LISTENING</p>
-          <h1>Listening stats<em>.</em></h1>
-          <p className="intro-description">A private snapshot of the music that stayed with you.</p>
+          <h1>Listening Stats</h1>
+          <p className="intro-description">Playtime, listening streak, top artists, and genre breakdown.</p>
         </div>
         <BarChart3 size={28} strokeWidth={1.3} />
       </div>

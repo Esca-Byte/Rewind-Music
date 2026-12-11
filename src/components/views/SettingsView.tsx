@@ -165,12 +165,9 @@ export function SettingsView({
     <div className="settings-page">
       <div className="page-intro">
         <div>
-          <p className="overline">PREFERENCES & CUSTOMIZATION</p>
-          <h1>
-            Settings<em>.</em>
-          </h1>
+          <h1>Settings</h1>
           <p className="intro-description">
-            Customize the player theme, explore repository details, and discover built-in power features.
+            Configure themes, audio DSP, SponsorBlock, Vault backups, and GitHub updates.
           </p>
         </div>
         <div className="settings-current-theme-pill">

@@ -83,10 +83,9 @@ export function SearchView({
     <>
       <div className="page-intro">
         <div>
-          <p className="overline">YOUTUBE MUSIC SEARCH</p>
-          <h1>{searching ? "Finding your song…" : "Search results."}</h1>
+          <h1>{searching ? "Finding songs…" : "Search"}</h1>
           <p className="intro-description">
-            Fast InnerTube music catalog search. Press Enter to play immediately.
+            InnerTube &amp; JioSaavn catalog search. Press Enter to play immediately.
           </p>
         </div>
         <span className="full-length-badge">

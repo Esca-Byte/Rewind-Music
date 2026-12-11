@@ -29,7 +29,6 @@ export function AddToPlaylistDialog({
       <div className="playlist-dialog-header">
         <Artwork track={track} />
         <div>
-          <p className="overline">ADD TO PLAYLIST</p>
           <h2 className="dialog-title">{track.title}</h2>
           <p className="dialog-subtitle">{track.artist}</p>
         </div>

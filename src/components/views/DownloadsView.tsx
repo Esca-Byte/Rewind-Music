@@ -66,16 +66,13 @@ export function DownloadsView({
     <>
       <div className="page-intro">
         <div>
-          <p className="overline">OFFLINE MUSIC</p>
-          <h1>
-            Downloaded Songs<em>.</em>
-          </h1>
+          <h1>Downloaded Songs</h1>
           <p className="intro-description">
             {downloadedSongs.length === 0
-              ? "No downloaded songs yet."
+              ? "No offline downloads yet."
               : `${downloadedSongs.length} song${
                   downloadedSongs.length === 1 ? "" : "s"
-                } downloaded for offline listening.`}
+                } saved locally in .m4a audio.`}
           </p>
         </div>
         <Download size={27} strokeWidth={1.4} />

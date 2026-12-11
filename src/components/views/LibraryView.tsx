@@ -67,12 +67,9 @@ export function LibraryView({
       <>
         <div className="page-intro">
           <div>
-            <p className="overline">YOUR FAVORITE MUSIC</p>
-            <h1>
-              Your collection<em>.</em>
-            </h1>
+            <h1>Your Collection</h1>
             <p className="intro-description">
-              {favorites.length} saved songs ready to replay anytime.
+              {favorites.length} saved songs and {favoriteArtists.length} followed artist{favoriteArtists.length === 1 ? "" : "s"}.
             </p>
           </div>
           <div className="library-heading-actions">
@@ -174,11 +171,8 @@ export function LibraryView({
     <>
       <div className="page-intro">
         <div>
-          <p className="overline">LISTENING LOG</p>
-          <h1>
-            Listening history<em>.</em>
-          </h1>
-          <p className="intro-description">Every song you’ve played in this browser.</p>
+          <h1>Listening History</h1>
+          <p className="intro-description">Recent tracks played in Rewind, grouped by day.</p>
         </div>
       </div>
 

@@ -291,6 +291,25 @@ export function ExploreView({
     (genreFilter === "All" || playlist.tracks.some((track) => track.genre === genreFilter)) &&
     (moodFilter === "All" || playlist.tracks.some((track) => matchesMood(track, moodFilter)))
   );
+  const quickPickTracks = React.useMemo(() => {
+    const merged = [
+      ...tasteTracks,
+      ...personalizedTracks,
+      ...history.slice(0, 6).map((m) => m.track),
+      ...allTracks.slice(0, 24),
+    ];
+    const seen = new Set<string>();
+    const out: TimeTrack[] = [];
+    for (const item of merged) {
+      const key = item.videoId || item.id;
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+      if (out.length >= 9) break;
+    }
+    return out;
+  }, [allTracks, history, personalizedTracks, tasteTracks]);
+
   const dailyTracks = personalizedTracks.length ? personalizedTracks : allTracks.slice(0, 12);
   const mixCards: HomeMixCard[] = [
     {
@@ -372,7 +391,6 @@ export function ExploreView({
             <span className="featured-pill">FEATURED PLAYLIST</span>
           </div>
           <div className="featured-hero-info hero-slide-in" key={`info-${featured.id}`}>
-            <p className="home-hero-eyebrow">A fresh place to start</p>
             <h2>{featured.title}</h2>
             <p>{featured.tagline}</p>
             <div className="featured-hero-meta">
@@ -472,6 +490,54 @@ export function ExploreView({
                 aria-current={index === activeFeaturedIndex ? "true" : undefined}
               />
             ))}
+          </div>
+        </section>
+      )}
+
+      {quickPickTracks.length > 0 && (
+        <section className="home-shelf home-quick-picks-shelf" aria-label="Quick picks">
+          <div className="section-header home-shelf-header">
+            <div>
+              <h2>Quick Picks</h2>
+              <p>Jump straight in with one click — automatically expands into endless radio.</p>
+            </div>
+            <button
+              type="button"
+              className="quiet-button"
+              onClick={() => onPlayPlaylist({ title: "Quick Picks", tracks: quickPickTracks }, false)}
+            >
+              <Play size={13} fill="currentColor" /> Play All
+            </button>
+          </div>
+          <div className="quick-picks-grid">
+            {quickPickTracks.map((track, idx) => {
+              const active = Boolean(currentTrackVideoId && currentTrackVideoId === track.videoId);
+              return (
+                <button
+                  key={`qp-${track.id}-${idx}`}
+                  type="button"
+                  className={`quick-pick-tile ${active ? "is-active" : ""}`}
+                  onClick={() =>
+                    onPlaySingleWithRadio
+                      ? onPlaySingleWithRadio(track)
+                      : onChooseTrack(track, quickPickTracks)
+                  }
+                  title={`Play ${track.title} by ${track.artist}`}
+                >
+                  <span className="quick-pick-art">
+                    <img src={getTrackCoverUrl(track)} alt="" loading="lazy" />
+                    <span className="quick-pick-play-overlay" aria-hidden="true">
+                      <Play size={14} fill="currentColor" />
+                    </span>
+                  </span>
+                  <span className="quick-pick-copy">
+                    <strong>{track.title.replace(/\s+(Official|MV|M\/V).*$/i, "")}</strong>
+                    <small>{track.artist}</small>
+                  </span>
+                  <span className="quick-pick-dur">{clock(track.duration)}</span>
+                </button>
+              );
+            })}
           </div>
         </section>
       )}

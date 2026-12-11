@@ -219,12 +219,10 @@ export function ArtistView({
           )}
         </div>
         <div className="artist-hero-copy">
-          <p className="overline">
-            ARTIST HUB{fansBadge ? ` · ${fansBadge.toUpperCase()}` : ""}
-          </p>
           <h1>{cleanName}</h1>
           <p className="intro-description">
-            {combinedTracks.length} verified track{combinedTracks.length === 1 ? "" : "s"} ready to stream
+            {combinedTracks.length} verified track{combinedTracks.length === 1 ? "" : "s"}
+            {fansBadge ? ` · ${fansBadge}` : ""}
           </p>
           <div className="artist-hero-actions">
             <button

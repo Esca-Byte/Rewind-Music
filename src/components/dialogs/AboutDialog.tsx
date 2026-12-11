@@ -17,8 +17,7 @@ export function AboutDialog({ isOpen, onClose }: AboutDialogProps) {
       <div className="guide-icon">
         <Rewind size={32} fill="currentColor" />
       </div>
-      <p className="overline">MUSIC WITHOUT CUTOFFS</p>
-      <h2 className="dialog-title">Stream without limits.</h2>
+      <h2 className="dialog-title">About Rewind Music Player</h2>
       <div className="listening-guide">
         <p>
           <strong>Official YouTube Music.</strong> Stream any track from your

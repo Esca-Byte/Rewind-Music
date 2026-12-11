@@ -88,9 +88,8 @@ export function TrackDetailsDialog({
       <div className="album-detail-art">
         <AlbumObject track={track} format="digital" hero />
       </div>
-      <p className="overline">{track.album}</p>
       <h2 className="dialog-title">{track.title}</h2>
-      <p className="dialog-subtitle">{track.artist}</p>
+      <p className="dialog-subtitle">{track.artist} · {track.album}</p>
       <div className="dialog-track">
         <span>
           <strong>{track.title}</strong>

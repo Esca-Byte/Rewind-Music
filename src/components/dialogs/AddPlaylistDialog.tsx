@@ -298,7 +298,6 @@ export function AddPlaylistDialog({
           )}
         </div>
         <div>
-          <p className="overline">YOUR SOUNDTRACKS</p>
           <h2 className="dialog-title">
             {playlistMode === "spotify"
               ? "Import Spotify Playlist"
