@@ -2,7 +2,6 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import {
-  ArrowDownToLine,
   Heart,
   Languages,
   LoaderCircle,
@@ -43,7 +42,6 @@ interface LyricsOverlayProps {
   onNext: () => void;
   onSeek: (seconds: number) => void;
   onToggleFavorite: (track: TimeTrack) => void;
-  onDownload: (track: TimeTrack) => void;
   onStartRadio: (track: TimeTrack) => void;
   onOpenArtist?: (artist: string) => void;
 }
@@ -81,7 +79,6 @@ export function LyricsOverlay({
   onNext,
   onSeek,
   onToggleFavorite,
-  onDownload,
   onStartRadio,
   onOpenArtist,
 }: LyricsOverlayProps) {
@@ -379,28 +376,15 @@ export function LyricsOverlay({
                     <SkipForward size={20} fill="currentColor" />
                   </button>
                 </div>
-                <div className="lyrics-transport-actions">
-                  <button
-                    type="button"
-                    className="icon-button"
-                    onClick={() => onStartRadio(track)}
-                    aria-label="Start song radio"
-                    title="Start Song Radio"
-                  >
-                    <Radio size={18} />
-                  </button>
-                  {track.videoId && (
-                    <button
-                      type="button"
-                      className="icon-button"
-                      onClick={() => onDownload(track)}
-                      aria-label="Download track offline"
-                      title="Download offline"
-                    >
-                      <ArrowDownToLine size={18} />
-                    </button>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  className="icon-button"
+                  onClick={() => onStartRadio(track)}
+                  aria-label="Start song radio"
+                  title="Start Song Radio"
+                >
+                  <Radio size={18} />
+                </button>
               </div>
             </div>
           </section>

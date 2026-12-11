@@ -2713,7 +2713,6 @@ export function TimeMachine() {
         onNext={player.next}
         onSeek={(seconds) => void player.seek(seconds)}
         onToggleFavorite={favorite}
-        onDownload={triggerDownload}
         onStartRadio={(track) => {
           handleStartSongRadio(track);
           setQueueOpen(true);
