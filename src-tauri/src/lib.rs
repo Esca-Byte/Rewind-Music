@@ -413,9 +413,14 @@ const FAST_INNERTUBE_CLIENTS: &[InnerTubeClientSpec] = &[
     },
 ];
 
+#[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 struct ResolvedAudioStream {
     url: String,
     mime_ext: &'static str,
+    provider: &'static str,
+    codec: &'static str,
+    bitrate_kbps: u32,
 }
 
 fn try_innertube_direct_stream(video_id: &str, exclude_url: Option<&str>) -> Option<ResolvedAudioStream> {
@@ -520,8 +525,16 @@ fn try_innertube_direct_stream(video_id: &str, exclude_url: Option<&str>) -> Opt
             }
         }
 
-        if let Some((_, _, url, mime_ext)) = best {
-            return Some(ResolvedAudioStream { url, mime_ext });
+        if let Some((_, bitrate, url, mime_ext)) = best {
+            let codec = if mime_ext == "m4a" { "AAC" } else { "Opus" };
+            let bitrate_kbps = ((bitrate / 1000) as u32).max(128);
+            return Some(ResolvedAudioStream {
+                url,
+                mime_ext,
+                provider: "YouTube",
+                codec,
+                bitrate_kbps,
+            });
         }
     }
 
@@ -586,10 +599,15 @@ fn try_piped_stream_instances(video_id: &str, exclude_url: Option<&str>) -> Opti
             }
         }
 
-        if let Some((_, _, found_url, mime_ext)) = best {
+        if let Some((_, bitrate, found_url, mime_ext)) = best {
+            let codec = if mime_ext == "m4a" { "AAC" } else { "Opus" };
+            let bitrate_kbps = ((bitrate / 1000) as u32).max(128);
             return Some(ResolvedAudioStream {
                 url: found_url,
                 mime_ext,
+                provider: "Piped",
+                codec,
+                bitrate_kbps,
             });
         }
     }
@@ -884,6 +902,9 @@ fn try_jiosaavn_matched_stream(
     best.map(|(_, cand)| ResolvedAudioStream {
         url: cand.stream_url,
         mime_ext: "m4a",
+        provider: "JioSaavn",
+        codec: "AAC",
+        bitrate_kbps: 320,
     })
 }
 
@@ -912,6 +933,9 @@ fn resolve_multi_provider_stream_sync(
                 return Ok(ResolvedAudioStream {
                     url: saavn.stream_url,
                     mime_ext: "m4a",
+                    provider: "JioSaavn",
+                    codec: "AAC",
+                    bitrate_kbps: 320,
                 });
             }
         }
@@ -1007,6 +1031,62 @@ async fn resolve_stream_url(
     })
     .await
     .map_err(|e| format!("Stream resolve task error: {e}"))?
+}
+
+#[tauri::command]
+async fn resolve_stream_with_meta(
+    video_id: String,
+    title: Option<String>,
+    artist: Option<String>,
+    exclude_url: Option<String>,
+) -> Result<ResolvedAudioStream, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        resolve_multi_provider_stream_sync(
+            &video_id,
+            title.as_deref(),
+            artist.as_deref(),
+            exclude_url.as_deref(),
+            false,
+        )
+    })
+    .await
+    .map_err(|e| format!("Stream resolve task error: {e}"))?
+}
+
+#[tauri::command]
+async fn fetch_alternate_streams(
+    video_id: String,
+    title: Option<String>,
+    artist: Option<String>,
+) -> Result<Vec<ResolvedAudioStream>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean_id = video_id.trim();
+        let eff_title = title.as_deref().unwrap_or("").trim().to_string();
+        let eff_artist = artist.as_deref().unwrap_or("").trim().to_string();
+        let mut streams: Vec<ResolvedAudioStream> = Vec::new();
+        let mut seen_urls = std::collections::HashSet::new();
+
+        if let Some(yt) = try_innertube_direct_stream(clean_id, None) {
+            if seen_urls.insert(yt.url.clone()) {
+                streams.push(yt);
+            }
+        }
+        if !eff_title.is_empty() {
+            if let Some(saavn) = try_jiosaavn_matched_stream(&eff_title, &eff_artist, None) {
+                if seen_urls.insert(saavn.url.clone()) {
+                    streams.push(saavn);
+                }
+            }
+        }
+        if let Some(piped) = try_piped_stream_instances(clean_id, None) {
+            if seen_urls.insert(piped.url.clone()) {
+                streams.push(piped);
+            }
+        }
+        Ok(streams)
+    })
+    .await
+    .map_err(|e| format!("Alternate streams task error: {e}"))?
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -3632,6 +3712,328 @@ async fn open_external_release_url(url: String) -> Result<(), String> {
     .map_err(|e| format!("Open URL task error: {e}"))?
 }
 
+// ============================================================================
+// SPONSORBLOCK NON-MUSIC SKIP, ALBUM DETAILS & ON-DEMAND LYRICS TRANSLATION
+// ============================================================================
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct SponsorSegment {
+    category: String,
+    start_time: f64,
+    end_time: f64,
+}
+
+fn parse_sponsorblock_segments_json(body: &str) -> Vec<SponsorSegment> {
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let category = item
+            .get("category")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let Some(seg) = item.get("segment").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        if seg.len() < 2 {
+            continue;
+        }
+        let start_time = seg[0].as_f64().unwrap_or(0.0);
+        let end_time = seg[1].as_f64().unwrap_or(0.0);
+        if end_time > start_time + 0.6 {
+            out.push(SponsorSegment {
+                category,
+                start_time,
+                end_time,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.start_time.partial_cmp(&b.start_time).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
+#[tauri::command]
+async fn fetch_sponsorblock_segments(video_id: String) -> Result<Vec<SponsorSegment>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean = video_id.trim();
+        if clean.len() != 11 || clean.starts_with("local-") || clean.starts_with("saavn_") {
+            return Ok(Vec::new());
+        }
+        let cats = url_encode(r#"["music_offtopic","sponsor","intro","outro","selfpromo"]"#);
+        let url = format!(
+            "https://sponsor.ajay.app/api/skipSegments?videoID={}&categories={cats}",
+            url_encode(clean)
+        );
+        let resp = match ureq::get(&url)
+            .set("User-Agent", "Rewind-Music-Player/1.3")
+            .timeout(std::time::Duration::from_secs(4))
+            .call()
+        {
+            Ok(r) => r,
+            Err(_) => return Ok(Vec::new()),
+        };
+        let Ok(body) = resp.into_string() else {
+            return Ok(Vec::new());
+        };
+        Ok(parse_sponsorblock_segments_json(&body))
+    })
+    .await
+    .map_err(|e| format!("SponsorBlock task error: {e}"))?
+}
+
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct AlbumDetailsPayload {
+    id: String,
+    title: String,
+    artist: String,
+    year: String,
+    artwork_url: String,
+    release_type: String,
+    tracks: Vec<SearchTrackResult>,
+}
+
+#[tauri::command]
+async fn fetch_album_details_native(
+    album_id: Option<String>,
+    album_title: String,
+    artist_name: String,
+) -> Result<AlbumDetailsPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean_artist = primary_artist_clean(&artist_name);
+        let eff_artist = if clean_artist.is_empty() {
+            artist_name.trim().to_string()
+        } else {
+            clean_artist
+        };
+        let eff_title = album_title.trim().to_string();
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(5))
+            .timeout_read(std::time::Duration::from_secs(6))
+            .user_agent("Mozilla/5.0")
+            .build();
+
+        // 1. Resolve Deezer album numeric ID (direct ID or search fallback)
+        let mut deezer_numeric_id = album_id
+            .as_deref()
+            .and_then(|s| s.strip_prefix("deezer_album_"))
+            .map(str::to_string)
+            .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
+
+        if deezer_numeric_id.is_none() && !eff_title.is_empty() {
+            let query = url_encode(&format!("{eff_artist} {eff_title}").trim().to_string());
+            let search_url = format!("https://api.deezer.com/search/album?q={query}&limit=3");
+            if let Ok(resp) = agent.get(&search_url).call() {
+                if let Ok(body) = resp.into_string() {
+                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                        deezer_numeric_id = json
+                            .pointer("/data/0/id")
+                            .and_then(|v| v.as_u64())
+                            .map(|id| id.to_string());
+                    }
+                }
+            }
+        }
+
+        let mut resolved_title = eff_title.clone();
+        let mut resolved_artist = eff_artist.clone();
+        let mut resolved_year = String::new();
+        let mut resolved_cover = String::new();
+        let mut resolved_type = "Album".to_string();
+        let mut resolved_id = album_id.unwrap_or_else(|| format!("album-{eff_artist}-{eff_title}"));
+
+        // (track_title, track_artist, duration_secs)
+        let mut deezer_tracks: Vec<(String, String, u64)> = Vec::new();
+
+        if let Some(d_id) = deezer_numeric_id {
+            let album_url = format!("https://api.deezer.com/album/{d_id}");
+            if let Ok(resp) = agent.get(&album_url).call() {
+                if let Ok(body) = resp.into_string() {
+                    if let Ok(root) = serde_json::from_str::<serde_json::Value>(&body) {
+                        resolved_id = format!("deezer_album_{d_id}");
+                        if let Some(t) = root.get("title").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                            resolved_title = t.to_string();
+                        }
+                        if let Some(a) = root.pointer("/artist/name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                            resolved_artist = a.to_string();
+                        }
+                        resolved_year = root
+                            .get("release_date")
+                            .and_then(|v| v.as_str())
+                            .and_then(|d| d.get(..4))
+                            .unwrap_or("")
+                            .to_string();
+                        resolved_cover = root
+                            .get("cover_xl")
+                            .or_else(|| root.get("cover_big"))
+                            .or_else(|| root.get("cover_medium"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .replace("http://", "https://");
+                        let rtype = root.get("record_type").and_then(|v| v.as_str()).unwrap_or("album");
+                        resolved_type = match rtype.to_lowercase().as_str() {
+                            "single" => "Single".to_string(),
+                            "ep" => "EP".to_string(),
+                            _ => "Album".to_string(),
+                        };
+                        if let Some(arr) = root.pointer("/tracks/data").and_then(|v| v.as_array()) {
+                            for item in arr.iter().take(20) {
+                                let Some(tt) = item.get("title").and_then(|v| v.as_str()).map(str::trim) else {
+                                    continue;
+                                };
+                                let ta = item
+                                    .pointer("/artist/name")
+                                    .and_then(|v| v.as_str())
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or(&resolved_artist)
+                                    .to_string();
+                                let dur = item.get("duration").and_then(|v| v.as_u64()).unwrap_or(180).max(30);
+                                if !tt.is_empty() {
+                                    deezer_tracks.push((tt.to_string(), ta, dur));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Match ordered album tracks concurrently using InnerTube / JioSaavn
+        let mut final_tracks: Vec<SearchTrackResult> = Vec::new();
+        if !deezer_tracks.is_empty() {
+            let mut matched_list: Vec<(String, String, u64, Option<MatchedYouTubeTrack>)> =
+                Vec::with_capacity(deezer_tracks.len());
+            let mut remaining = deezer_tracks.into_iter();
+            loop {
+                let batch: Vec<(String, String, u64)> = remaining.by_ref().take(8).collect();
+                if batch.is_empty() {
+                    break;
+                }
+                let batch_results = std::thread::scope(|scope| {
+                    let handles: Vec<_> = batch
+                        .into_iter()
+                        .map(|(tt, ta, dur)| {
+                            scope.spawn(move || {
+                                let m = match_track_to_youtube_sync(ta.clone(), tt.clone()).ok();
+                                (tt, ta, dur, m)
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().unwrap_or_else(|_| (String::new(), String::new(), 180, None)))
+                        .collect::<Vec<_>>()
+                });
+                matched_list.extend(batch_results);
+            }
+
+            for (tt, ta, dur, opt_m) in matched_list {
+                if let Some(m) = opt_m {
+                    final_tracks.push(SearchTrackResult {
+                        id: format!("alb-{}", m.video_id),
+                        video_id: m.video_id,
+                        title: tt,
+                        artist: ta,
+                        album: resolved_title.clone(),
+                        genre: resolved_type.clone(),
+                        year: resolved_year.parse::<u32>().ok(),
+                        duration: m.duration.max(dur),
+                        cover: if !resolved_cover.is_empty() {
+                            resolved_cover.clone()
+                        } else {
+                            m.cover
+                        },
+                        source: "youtube".to_string(),
+                    });
+                }
+            }
+        }
+
+        // Fallback to InnerTube album search if Deezer returned nothing
+        if final_tracks.is_empty() && !resolved_title.is_empty() {
+            let query = format!("{resolved_artist} {resolved_title}").trim().to_string();
+            if let Ok(found) = search_innertube_songs_sync(&query, &resolved_title, 14) {
+                final_tracks = found;
+            }
+        }
+
+        if resolved_cover.is_empty() {
+            if let Some(first_cover) = final_tracks.first().map(|t| t.cover.clone()) {
+                resolved_cover = first_cover;
+            }
+        }
+
+        Ok(AlbumDetailsPayload {
+            id: resolved_id,
+            title: if resolved_title.is_empty() { "Album".to_string() } else { resolved_title },
+            artist: if resolved_artist.is_empty() { "Artist".to_string() } else { resolved_artist },
+            year: resolved_year,
+            artwork_url: resolved_cover,
+            release_type: resolved_type,
+            tracks: final_tracks,
+        })
+    })
+    .await
+    .map_err(|e| format!("Album details task error: {e}"))?
+}
+
+#[tauri::command]
+async fn translate_lyrics_lines(
+    lines: Vec<String>,
+    target_lang: String,
+) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if lines.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lang = target_lang.trim();
+        let tl = if lang.is_empty() { "en" } else { lang };
+        // Join with an explicit indexed separator unlikely to appear in lyrics so a single request translates all lines quickly
+        let joined = lines
+            .iter()
+            .take(120)
+            .map(|l| l.replace('\n', " "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let url = format!(
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={}&dt=t&q={}",
+            url_encode(tl),
+            url_encode(&joined)
+        );
+        let resp = ureq::get(&url)
+            .set("User-Agent", "Mozilla/5.0")
+            .timeout(std::time::Duration::from_secs(7))
+            .call()
+            .map_err(|e| format!("Translation request failed: {e}"))?;
+        let body = resp
+            .into_string()
+            .map_err(|e| format!("Translation read error: {e}"))?;
+        let json: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| format!("Translation JSON error: {e}"))?;
+
+        let mut full_translated = String::new();
+        if let Some(segments) = json.get(0).and_then(|v| v.as_array()) {
+            for seg in segments {
+                if let Some(piece) = seg.get(0).and_then(|v| v.as_str()) {
+                    full_translated.push_str(piece);
+                }
+            }
+        }
+        let split_lines: Vec<String> = full_translated
+            .lines()
+            .map(|s| s.trim().to_string())
+            .collect();
+        Ok(split_lines)
+    })
+    .await
+    .map_err(|e| format!("Lyrics translation task error: {e}"))?
+}
+
 #[tauri::command]
 fn app_show_mini_player(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(mini) = app.get_webview_window("mini") {
@@ -3690,10 +4092,15 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
             resolve_stream_url,
+            resolve_stream_with_meta,
+            fetch_alternate_streams,
             search_tracks_native,
             search_onboarding_artists,
             fetch_artist_profile_native,
+            fetch_album_details_native,
             fetch_deezer_related_artists,
+            fetch_sponsorblock_segments,
+            translate_lyrics_lines,
             fetch_search_suggestions,
             fetch_jiosaavn_recommendations,
             fetch_youtube_automix,
@@ -3926,5 +4333,18 @@ mod echoic_audio_engine_tests {
         assert!(is_newer_semver("exe@1.2.6", "1.2.5"));
         assert!(is_newer_semver("v1.3.0", "1.2.9"));
         assert!(!is_newer_semver("exe@1.2.4", "1.2.5"));
+    }
+
+    #[test]
+    fn sponsorblock_segment_parser_sorts_and_filters_short_segments() {
+        let sample = r#"[
+            {"category":"outro","segment":[185.4,210.2]},
+            {"category":"intro","segment":[0.0,12.8]},
+            {"category":"noise","segment":[20.0,20.2]}
+        ]"#;
+        let parsed = parse_sponsorblock_segments_json(sample);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].category, "intro");
+        assert_eq!(parsed[1].category, "outro");
     }
 }

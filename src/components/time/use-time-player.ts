@@ -12,7 +12,11 @@ import {
   resolveAudioStreamUrl,
   prefetchAudioStreamUrl,
   invalidateStreamCache,
+  getCachedStreamMeta,
+  fetchSponsorBlockSegments,
   isTauriEnvironment,
+  type SponsorSegment,
+  type StreamMetaInfo,
 } from "@/lib/tauri-audio";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
@@ -43,8 +47,18 @@ const CROSSFADE_OPTIONS = [0, 2, 4, 6, 8] as const;
 const CROSSFADE_STORAGE_KEY = "rewind-crossfade-seconds";
 const SMART_MODE_STORAGE_KEY = "rewind-smart-queue-mode";
 const SESSION_STORAGE_KEY = "rewind-playback-session-v1";
+const SPONSORBLOCK_STORAGE_KEY = "rewind-sponsorblock-enabled";
 const PRELOAD_LEAD_SECONDS = 12;
 const AUTO_QUEUE_REFILL_THRESHOLD = 6;
+
+function readSponsorBlockSetting(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    return window.localStorage.getItem(SPONSORBLOCK_STORAGE_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
 
 function readCrossfadeSetting(): number {
   if (typeof window === "undefined") return 4;
@@ -115,13 +129,16 @@ export function useTimePlayer(
   options?: {
     volumeMultiplier?: number;
     onBeforeAdvanceOnEnded?: () => boolean;
+    onSponsorSkipped?: (category: string) => void;
   }
 ) {
   const volumeMultiplier = options?.volumeMultiplier ?? 1;
   const onBeforeAdvanceRef = useRef(options?.onBeforeAdvanceOnEnded);
+  const onSponsorSkippedRef = useRef(options?.onSponsorSkipped);
   useEffect(() => {
     onBeforeAdvanceRef.current = options?.onBeforeAdvanceOnEnded;
-  }, [options?.onBeforeAdvanceOnEnded]);
+    onSponsorSkippedRef.current = options?.onSponsorSkipped;
+  }, [options?.onBeforeAdvanceOnEnded, options?.onSponsorSkipped]);
 
   const [eqState, setEqStateInternal] = useState<StudioEqState>(readStoredEqState);
   const eqEngine = useMemo(() => new StudioAudioEngine(), []);
@@ -146,7 +163,25 @@ export function useTimePlayer(
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatModeState] = useState<RepeatMode>("off");
   const [crossfadeSeconds, setCrossfadeSecondsState] = useState(readCrossfadeSetting);
+  const [sponsorBlockEnabled, setSponsorBlockEnabledState] = useState<boolean>(readSponsorBlockSetting);
+  const [sponsorSegments, setSponsorSegments] = useState<SponsorSegment[]>([]);
+  const [streamMeta, setStreamMeta] = useState<{ provider: string; codec: string; bitrateKbps: number } | null>(null);
   const [error, setError] = useState("");
+  const sponsorCacheRef = useRef(new Map<string, SponsorSegment[]>());
+  const skippedSegmentsRef = useRef(new Set<string>());
+  const sponsorBlockRef = useRef(sponsorBlockEnabled);
+  const sponsorSegmentsRef = useRef(sponsorSegments);
+  useEffect(() => {
+    sponsorBlockRef.current = sponsorBlockEnabled;
+    try {
+      window.localStorage.setItem(SPONSORBLOCK_STORAGE_KEY, String(sponsorBlockEnabled));
+    } catch {
+      /* optional */
+    }
+  }, [sponsorBlockEnabled]);
+  useEffect(() => {
+    sponsorSegmentsRef.current = sponsorSegments;
+  }, [sponsorSegments]);
 
   const autoQueuedIds = useMemo(() => new Set(autoQueuedKeyList), [autoQueuedKeyList]);
   const repeat = repeatMode === "one";
@@ -707,6 +742,11 @@ export function useTimePlayer(
       values.current.status = "playing";
       setError("");
       retryCountRef.current = 0;
+      if (targetTrack.filePath) {
+        setStreamMeta({ provider: "Offline", codec: "M4A Local", bitrateKbps: 320 });
+      } else {
+        setStreamMeta(getCachedStreamMeta(targetTrack.videoId));
+      }
       if (loggedTrackId.current !== targetTrack.id) {
         loggedTrackId.current = targetTrack.id;
         onListenRef.current(targetTrack);
@@ -1047,6 +1087,9 @@ export function useTimePlayer(
 
     activeAudioRef.current = audio;
     audioRef.current = audio;
+    skippedSegmentsRef.current.clear();
+    setSponsorSegments([]);
+    setStreamMeta(nextTrack.filePath ? { provider: "Offline", codec: "M4A Local", bitrateKbps: 320 } : getCachedStreamMeta(nextTrack.videoId));
     setTrack(nextTrack);
     values.current.track = nextTrack;
 
@@ -1403,6 +1446,56 @@ export function useTimePlayer(
     persistSession(true);
   }, [cancelTransitionWork, persistSession]);
 
+  const setSponsorBlockEnabled = useCallback((enabled: boolean) => {
+    setSponsorBlockEnabledState(enabled);
+  }, []);
+
+  // Lazily fetch SponsorBlock non-music segments whenever active track changes
+  useEffect(() => {
+    const vid = track?.videoId;
+    skippedSegmentsRef.current.clear();
+    if (!vid || vid.length !== 11 || vid.startsWith("local-") || vid.startsWith("saavn_") || !sponsorBlockEnabled) {
+      const resetTimer = window.setTimeout(() => setSponsorSegments([]), 0);
+      return () => window.clearTimeout(resetTimer);
+    }
+    const cached = sponsorCacheRef.current.get(vid);
+    if (cached) {
+      const hitTimer = window.setTimeout(() => setSponsorSegments(cached), 0);
+      return () => window.clearTimeout(hitTimer);
+    }
+    let cancelled = false;
+    void fetchSponsorBlockSegments(vid).then((segments) => {
+      sponsorCacheRef.current.set(vid, segments);
+      if (!cancelled) setSponsorSegments(segments);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [track?.videoId, sponsorBlockEnabled]);
+
+  const switchStreamSource = useCallback((streamInfo: StreamMetaInfo) => {
+    const audio = audioRef.current;
+    if (!audio || !streamInfo?.url) return;
+    const resume = Number.isFinite(audio.currentTime) ? audio.currentTime : values.current.position;
+    cancelTransitionWork(false);
+    audio.src = streamInfo.url;
+    audio.load();
+    try {
+      audio.currentTime = Math.max(0, resume);
+    } catch {
+      /* metadata pending */
+    }
+    setStreamMeta({
+      provider: streamInfo.provider,
+      codec: streamInfo.codec,
+      bitrateKbps: streamInfo.bitrateKbps,
+    });
+    void audio.play().then(() => {
+      setStatus("playing");
+      values.current.status = "playing";
+    }).catch(() => {});
+  }, [cancelTransitionWork]);
+
   const previous = useCallback(() => {
     if (values.current.position > 3) {
       seek(0);
@@ -1439,8 +1532,36 @@ export function useTimePlayer(
   const handleTimeUpdate = useCallback((event: SyntheticEvent<HTMLAudioElement>) => {
     const audio = event.currentTarget;
     if (audio !== audioRef.current || !Number.isFinite(audio.currentTime)) return;
-    setPosition(audio.currentTime);
-    values.current.position = audio.currentTime;
+    const cur = audio.currentTime;
+    // SponsorBlock auto-skip for non-music intros, outros, and sponsor breaks
+    if (sponsorBlockRef.current && values.current.status === "playing" && sponsorSegmentsRef.current.length > 0) {
+      for (const seg of sponsorSegmentsRef.current) {
+        const segKey = `${seg.category}:${seg.startTime.toFixed(1)}-${seg.endTime.toFixed(1)}`;
+        if (
+          !skippedSegmentsRef.current.has(segKey) &&
+          cur >= seg.startTime + 0.15 &&
+          cur < seg.endTime - 0.5
+        ) {
+          skippedSegmentsRef.current.add(segKey);
+          const jumpTo = Number.isFinite(audio.duration) && audio.duration > 1
+            ? Math.min(audio.duration - 0.4, seg.endTime)
+            : seg.endTime;
+          if (jumpTo > cur + 0.35) {
+            try {
+              audio.currentTime = jumpTo;
+            } catch {
+              /* ignore */
+            }
+            setPosition(jumpTo);
+            values.current.position = jumpTo;
+            onSponsorSkippedRef.current?.(seg.category);
+            return;
+          }
+        }
+      }
+    }
+    setPosition(cur);
+    values.current.position = cur;
     persistSession(false);
     void preloadNextTrack(false);
     if (values.current.repeatMode === "one" || transitionTargetRef.current) return;
@@ -1469,6 +1590,11 @@ export function useTimePlayer(
       loggedTrackId.current = current.id;
       onListenRef.current(current);
     }
+    setStreamMeta(
+      current.filePath
+        ? { provider: "Offline", codec: "M4A Local", bitrateKbps: 320 }
+        : getCachedStreamMeta(current.videoId)
+    );
     void preloadNextTrack(true);
     void replenishRef.current?.();
   }, [clearTimers, preloadNextTrack]);
@@ -1710,6 +1836,9 @@ export function useTimePlayer(
     repeatMode,
     crossfadeSeconds,
     eqState,
+    sponsorBlockEnabled,
+    sponsorSegments,
+    streamMeta,
     error,
     choose,
     play,
@@ -1734,6 +1863,8 @@ export function useTimePlayer(
     setRepeatMode,
     cycleRepeatMode,
     setCrossfadeSeconds,
+    setSponsorBlockEnabled,
+    switchStreamSource,
     setEqEnabled,
     setEqBandGain,
     setBassBoost,
@@ -1761,6 +1892,9 @@ export function useTimePlayer(
     repeatMode,
     crossfadeSeconds,
     eqState,
+    sponsorBlockEnabled,
+    sponsorSegments,
+    streamMeta,
     error,
     choose,
     play,
@@ -1783,6 +1917,8 @@ export function useTimePlayer(
     setRepeatMode,
     cycleRepeatMode,
     setCrossfadeSeconds,
+    setSponsorBlockEnabled,
+    switchStreamSource,
     setEqEnabled,
     setEqBandGain,
     setBassBoost,

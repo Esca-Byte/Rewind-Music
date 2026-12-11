@@ -7129,3 +7129,232 @@ body:has(.mini-player-window) {
   font-weight: 700 !important;
   letter-spacing: 0.06em;
 }
+
+/* ==========================================================================
+   PHASE 1: SPONSORBLOCK, QUALITY BADGE, DYNAMIC COLOR, LYRICS TOOLS, ALBUM & VAULT
+   ========================================================================== */
+
+.has-dynamic-accent .persistent-player {
+  border-top-color: color-mix(in srgb, var(--dynamic-album-accent, var(--era-accent)) 36%, var(--line));
+  box-shadow:
+    0 -8px 28px -12px color-mix(in srgb, var(--dynamic-album-accent, var(--era-accent)) 26%, transparent),
+    0 -5px 25px rgba(0, 0, 0, 0.05);
+}
+
+.player-sponsor-ticks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.player-sponsor-tick {
+  position: absolute;
+  bottom: 0;
+  height: 3px;
+  border-radius: 999px;
+  background: #f59e0b;
+  opacity: 0.85;
+}
+
+.source-quality-control {
+  position: relative;
+}
+
+.source-label.is-interactive-source,
+.source-label.is-speed-badge {
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.source-label.is-interactive-source:hover {
+  border-color: var(--era-accent);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--era-accent) 10%, transparent);
+}
+
+.source-quality-menu {
+  right: 0;
+  min-width: 220px;
+}
+
+.source-menu-note {
+  padding: 6px 7px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.lyrics-toolbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.lyrics-offset-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: #f4f4f5;
+  font: 600 11px/1 var(--font-code), monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.lyrics-offset-pill button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  color: rgba(255, 255, 255, 0.78);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.lyrics-offset-pill button:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+.lyrics-tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 11.5px;
+  font-weight: 600;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.lyrics-tool-chip:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.lyrics-tool-chip.active {
+  border-color: var(--era-accent);
+  background: color-mix(in srgb, var(--era-accent) 26%, transparent);
+  color: #fff;
+}
+
+.lyrics-tool-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lyrics-theater-line {
+  display: grid;
+  gap: 3px;
+}
+
+.lyrics-subline {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.lyrics-rom-subline {
+  color: color-mix(in srgb, var(--era-accent) 82%, #ffffff);
+}
+
+.lyrics-trans-subline {
+  color: rgba(255, 255, 255, 0.68);
+}
+
+.lyrics-plain-row {
+  display: grid;
+  gap: 2px;
+  padding: 5px 0;
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.lyrics-translate-error {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  font-size: 12px;
+}
+
+.is-followed-artist {
+  border-color: var(--era-accent) !important;
+  color: var(--era-accent) !important;
+  background: color-mix(in srgb, var(--era-accent) 12%, transparent) !important;
+}
+
+.followed-artists-section {
+  margin-bottom: 26px;
+}
+
+.album-hub-view {
+  display: grid;
+  gap: 14px;
+}
+
+.album-hero-artist-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.album-hero-artist-row button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.album-hero-artist-row button:hover {
+  color: var(--era-accent);
+  text-decoration: underline;
+}
+
+.album-cover-fallback {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  background: var(--surface);
+}
+
+.row-album-link {
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 0.14s ease;
+}
+
+.row-album-link:hover {
+  color: var(--era-accent);
+  text-decoration: underline;
+}
+
+.vault-backup-card {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.vault-backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}

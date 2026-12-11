@@ -2,23 +2,52 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { TimeTrack } from "@/lib/time/types";
 import type { SpotifyPlaylistResult, SpotifyTrackItem, MatchedYouTubeTrack } from "@/types/music";
 
-const streamUrlCache = new Map<string, { url: string; expires: number }>();
+const streamUrlCache = new Map<string, { url: string; expires: number; provider?: string; codec?: string; bitrateKbps?: number }>();
 const streamPrefetches = new Set<string>();
 const streamResolutions = new Map<string, Promise<string>>();
 // Higher safe concurrency now that streams resolve via 250ms direct HTTP instead of heavy subprocesses
 const MAX_CONCURRENT_PREFETCHES = 4;
 let activePrefetches = 0;
-const STREAM_CACHE_STORAGE_KEY = "rewind_audio_stream_cache_v2";
+const STREAM_CACHE_STORAGE_KEY = "rewind_audio_stream_cache_v3";
 const STREAM_CACHE_TTL = 40 * 60 * 1000;
 
-function readPersistedStream(videoId: string): { url: string; expires: number } | null {
+export interface StreamMetaInfo {
+  url: string;
+  provider: string;
+  codec: string;
+  bitrateKbps: number;
+}
+
+export interface SponsorSegment {
+  category: string;
+  startTime: number;
+  endTime: number;
+}
+
+export interface AlbumDetailsPayload {
+  id: string;
+  title: string;
+  artist: string;
+  year: string;
+  artworkUrl: string;
+  releaseType: string;
+  tracks: TimeTrack[];
+}
+
+function readPersistedStream(videoId: string): { url: string; expires: number; provider?: string; codec?: string; bitrateKbps?: number } | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = localStorage.getItem(STREAM_CACHE_STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Record<string, { url?: string; expires?: number }>) : {};
+    const parsed = raw ? (JSON.parse(raw) as Record<string, { url?: string; expires?: number; provider?: string; codec?: string; bitrateKbps?: number }>) : {};
     const entry = parsed[videoId];
     if (entry?.url && typeof entry.expires === "number" && entry.expires > Date.now()) {
-      return { url: entry.url, expires: entry.expires };
+      return {
+        url: entry.url,
+        expires: entry.expires,
+        provider: entry.provider,
+        codec: entry.codec,
+        bitrateKbps: entry.bitrateKbps,
+      };
     }
   } catch {
     // Persistent stream caching is optional.
@@ -26,7 +55,7 @@ function readPersistedStream(videoId: string): { url: string; expires: number } 
   return null;
 }
 
-function persistStream(videoId: string, entry: { url: string; expires: number }) {
+function persistStream(videoId: string, entry: { url: string; expires: number; provider?: string; codec?: string; bitrateKbps?: number }) {
   if (typeof window === "undefined") return;
   try {
     const raw = localStorage.getItem(STREAM_CACHE_STORAGE_KEY);
@@ -147,17 +176,23 @@ export async function resolveAudioStreamUrl(
   const resolution = (async () => {
     if (isTauriEnvironment()) {
       try {
-        const directUrl = await invoke<string>("resolve_stream_url", {
+        const meta = await invoke<StreamMetaInfo>("resolve_stream_with_meta", {
           videoId,
           title: opts.title || null,
           artist: opts.artist || null,
           excludeUrl: opts.failedUrl || null,
         });
-        if (directUrl && directUrl.startsWith("http")) {
-          const entry = { url: directUrl, expires: Date.now() + STREAM_CACHE_TTL };
+        if (meta?.url && meta.url.startsWith("http")) {
+          const entry = {
+            url: meta.url,
+            expires: Date.now() + STREAM_CACHE_TTL,
+            provider: meta.provider,
+            codec: meta.codec,
+            bitrateKbps: meta.bitrateKbps,
+          };
           streamUrlCache.set(videoId, entry);
           persistStream(videoId, entry);
-          return directUrl;
+          return meta.url;
         }
         throw new Error("No playable audio stream URL returned");
       } catch (err: unknown) {
@@ -178,6 +213,76 @@ export async function resolveAudioStreamUrl(
   } finally {
     if (streamResolutions.get(videoId) === resolution) streamResolutions.delete(videoId);
   }
+}
+
+export function getCachedStreamMeta(videoId?: string): { provider: string; codec: string; bitrateKbps: number } | null {
+  if (!videoId) return null;
+  const cached = streamUrlCache.get(videoId) || readPersistedStream(videoId);
+  if (!cached?.provider && !cached?.codec) return null;
+  return {
+    provider: cached.provider || "Stream",
+    codec: cached.codec || "AAC",
+    bitrateKbps: cached.bitrateKbps || 128,
+  };
+}
+
+export async function fetchAlternateStreams(
+  videoId: string,
+  title?: string,
+  artist?: string
+): Promise<StreamMetaInfo[]> {
+  if (!isTauriEnvironment() || !videoId) return [];
+  try {
+    return (
+      (await invoke<StreamMetaInfo[]>("fetch_alternate_streams", {
+        videoId,
+        title: title || null,
+        artist: artist || null,
+      })) || []
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchSponsorBlockSegments(videoId: string): Promise<SponsorSegment[]> {
+  if (!isTauriEnvironment() || !videoId || videoId.length !== 11 || videoId.startsWith("local-")) {
+    return [];
+  }
+  try {
+    return (await invoke<SponsorSegment[]>("fetch_sponsorblock_segments", { videoId })) || [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchAlbumDetailsNative(
+  albumId: string | null | undefined,
+  albumTitle: string,
+  artistName: string
+): Promise<AlbumDetailsPayload | null> {
+  if (!isTauriEnvironment()) return null;
+  try {
+    return await invoke<AlbumDetailsPayload>("fetch_album_details_native", {
+      albumId: albumId || null,
+      albumTitle,
+      artistName,
+    });
+  } catch (err) {
+    console.warn("Native album details error:", err);
+    return null;
+  }
+}
+
+export async function translateLyricsLines(
+  lines: string[],
+  targetLang = "en"
+): Promise<string[]> {
+  if (!lines.length) return [];
+  if (isTauriEnvironment()) {
+    return (await invoke<string[]>("translate_lyrics_lines", { lines, targetLang })) || [];
+  }
+  throw new Error("Lyrics translation requires the Rewind desktop app.");
 }
 
 /** Proactively warms stream URLs in the background with a lightweight concurrency cap. */

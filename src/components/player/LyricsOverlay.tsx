@@ -4,16 +4,30 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   Heart,
+  Languages,
   LoaderCircle,
+  Minus,
   Pause,
   Play,
+  Plus,
   Radio,
+  RotateCcw,
   ScrollText,
   SkipBack,
   SkipForward,
+  Sparkles,
   X,
 } from "lucide-react";
 import { Artwork, getTrackCoverUrl } from "@/components/time/album-object";
+import {
+  hasRomanizableScript,
+  readCachedLyricsTranslation,
+  readLyricsOffset,
+  romanizeLyricLine,
+  writeCachedLyricsTranslation,
+  writeLyricsOffset,
+} from "@/lib/lyrics-tools";
+import { translateLyricsLines } from "@/lib/tauri-audio";
 import { clock, type TimeTrack } from "@/lib/time/types";
 
 interface LyricsOverlayProps {
@@ -78,7 +92,77 @@ export function LyricsOverlay({
     error: string;
   }>({ trackId: "", synced: [], plain: "", error: "" });
 
+  const trackKey = track?.videoId || track?.id || "";
+  const [syncOffset, setSyncOffset] = useState<number>(0);
+  const [showRomanized, setShowRomanized] = useState<boolean>(false);
+  const [showTranslated, setShowTranslated] = useState<boolean>(false);
+  const [translatedLines, setTranslatedLines] = useState<string[] | null>(null);
+  const [translating, setTranslating] = useState<boolean>(false);
+  const [translateError, setTranslateError] = useState<string>("");
+
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!trackKey) return;
+    const timer = window.setTimeout(() => {
+      setSyncOffset(readLyricsOffset(trackKey));
+      setTranslatedLines(null);
+      setTranslateError("");
+      setShowTranslated(false);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [trackKey]);
+
+  const adjustOffset = (delta: number) => {
+    const next = Math.max(-10, Math.min(10, Math.round((syncOffset + delta) * 100) / 100));
+    setSyncOffset(next);
+    if (trackKey) writeLyricsOffset(trackKey, next);
+  };
+
+  const resetOffset = () => {
+    setSyncOffset(0);
+    if (trackKey) writeLyricsOffset(trackKey, 0);
+  };
+
+  const toggleTranslate = async () => {
+    if (showTranslated) {
+      setShowTranslated(false);
+      return;
+    }
+    const sourceLines =
+      lyricsState.synced.length > 0
+        ? lyricsState.synced.map((l) => l.text)
+        : lyricsState.plain
+        ? lyricsState.plain.split("\n")
+        : [];
+    if (!sourceLines.length) return;
+
+    const cacheKey = `${trackKey}:en`;
+    const cached = readCachedLyricsTranslation(cacheKey);
+    if (cached) {
+      setTranslatedLines(cached);
+      setShowTranslated(true);
+      setTranslateError("");
+      return;
+    }
+
+    setTranslating(true);
+    setTranslateError("");
+    try {
+      const translated = await translateLyricsLines(sourceLines, "en");
+      if (translated.length > 0) {
+        writeCachedLyricsTranslation(cacheKey, translated);
+        setTranslatedLines(translated);
+        setShowTranslated(true);
+      } else {
+        setTranslateError("Translation returned empty.");
+      }
+    } catch (err) {
+      setTranslateError(err instanceof Error ? err.message : "Translation unavailable online.");
+    } finally {
+      setTranslating(false);
+    }
+  };
 
   useEffect(() => {
     if (!open || !track) return;
@@ -141,8 +225,11 @@ export function LyricsOverlay({
   const isLoading = open && lyricsState.trackId !== track.id;
   const activeIndex =
     lyricsState.trackId === track.id
-      ? lyricsState.synced.reduce((acc, line, idx) => (line.time <= position + 0.35 ? idx : acc), -1)
+      ? lyricsState.synced.reduce((acc, line, idx) => (line.time <= position + 0.35 + syncOffset ? idx : acc), -1)
       : -1;
+  const canRomanize =
+    lyricsState.synced.some((l) => hasRomanizableScript(l.text)) ||
+    hasRomanizableScript(lyricsState.plain);
 
   useEffect(() => {
     if (!open || activeIndex < 0) return;
@@ -171,6 +258,41 @@ export function LyricsOverlay({
           <span className="lyrics-theater-badge">
             <ScrollText size={14} /> SYNCED LYRICS THEATER
           </span>
+          <div className="lyrics-toolbar-controls">
+            <div className="lyrics-offset-pill" role="group" aria-label="Lyrics sync offset">
+              <button type="button" onClick={() => adjustOffset(-0.25)} title="Delay lyrics 0.25s">
+                <Minus size={12} />
+              </button>
+              <span>{syncOffset > 0 ? `+${syncOffset.toFixed(2)}s` : `${syncOffset.toFixed(2)}s`}</span>
+              <button type="button" onClick={() => adjustOffset(0.25)} title="Advance lyrics 0.25s">
+                <Plus size={12} />
+              </button>
+              {syncOffset !== 0 && (
+                <button type="button" onClick={resetOffset} title="Reset sync offset">
+                  <RotateCcw size={11} />
+                </button>
+              )}
+            </div>
+            {canRomanize && (
+              <button
+                type="button"
+                className={`lyrics-tool-chip ${showRomanized ? "active" : ""}`}
+                onClick={() => setShowRomanized((v) => !v)}
+                title="Show offline phonetic romanization"
+              >
+                <Sparkles size={13} /> Romanize
+              </button>
+            )}
+            <button
+              type="button"
+              className={`lyrics-tool-chip ${showTranslated ? "active" : ""}`}
+              onClick={() => void toggleTranslate()}
+              disabled={translating || isLoading || (!lyricsState.synced.length && !lyricsState.plain)}
+              title="Translate lyrics to English (online service)"
+            >
+              <Languages size={13} /> {translating ? "Translating…" : showTranslated ? "Translated" : "Translate (Online)"}
+            </button>
+          </div>
           <button
             type="button"
             className="icon-button lyrics-theater-close"
@@ -262,6 +384,7 @@ export function LyricsOverlay({
           </section>
 
           <section className="lyrics-theater-right" aria-label="Lyrics lines">
+            {translateError && <p className="lyrics-translate-error">{translateError}</p>}
             {isLoading ? (
               <div className="lyrics-theater-empty">
                 <LoaderCircle size={22} className="spinner" />
@@ -272,22 +395,42 @@ export function LyricsOverlay({
                 {lyricsState.synced.map((line, index) => {
                   const isActive = index === activeIndex;
                   const isPast = index < activeIndex;
+                  const rom = showRomanized ? romanizeLyricLine(line.text) : "";
+                  const trans = showTranslated && translatedLines ? translatedLines[index] : "";
                   return (
                     <button
                       key={`${line.time}-${index}`}
                       ref={isActive ? activeLineRef : null}
                       type="button"
                       className={`lyrics-theater-line ${isActive ? "is-active" : ""} ${isPast ? "is-past" : ""}`}
-                      onClick={() => onSeek(line.time)}
-                      title={`Jump to ${clock(line.time)}`}
+                      onClick={() => onSeek(Math.max(0, line.time - syncOffset))}
+                      title={`Jump to ${clock(Math.max(0, line.time - syncOffset))}`}
                     >
-                      {line.text}
+                      <span>{line.text}</span>
+                      {rom && <small className="lyrics-subline lyrics-rom-subline">{rom}</small>}
+                      {trans && trans !== line.text && (
+                        <small className="lyrics-subline lyrics-trans-subline">{trans}</small>
+                      )}
                     </button>
                   );
                 })}
               </div>
             ) : lyricsState.plain ? (
-              <pre className="lyrics-theater-plain">{lyricsState.plain}</pre>
+              <div className="lyrics-theater-scroll">
+                {lyricsState.plain.split("\n").map((line, index) => {
+                  const rom = showRomanized ? romanizeLyricLine(line) : "";
+                  const trans = showTranslated && translatedLines ? translatedLines[index] : "";
+                  return (
+                    <div key={`plain-${index}`} className="lyrics-plain-row">
+                      <span>{line || "\u00A0"}</span>
+                      {rom && <small className="lyrics-subline lyrics-rom-subline">{rom}</small>}
+                      {trans && trans !== line && (
+                        <small className="lyrics-subline lyrics-trans-subline">{trans}</small>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             ) : (
               <div className="lyrics-theater-empty">
                 <ScrollText size={28} />

@@ -27,6 +27,11 @@ import type { RepeatMode } from "@/lib/time/smart-queue";
 import { Artwork } from "@/components/time/album-object";
 import type { SleepTimerMinutes } from "@/components/time/use-sleep-timer";
 import type { TrackDownloadStatus } from "@/components/track/TrackRow";
+import {
+  fetchAlternateStreams,
+  type SponsorSegment,
+  type StreamMetaInfo,
+} from "@/lib/tauri-audio";
 
 interface PersistentPlayerProps {
   track: TimeTrack;
@@ -42,7 +47,12 @@ interface PersistentPlayerProps {
   queueCount: number;
   isRefillingAutoQueue: boolean;
   eqEnabled: boolean;
+  dspActive?: boolean;
   playbackSpeed: number;
+  streamMeta?: { provider: string; codec: string; bitrateKbps: number } | null;
+  sponsorSegments?: SponsorSegment[];
+  onSampleVisualizerLevels?: (bars?: number) => number[] | null;
+  onSwitchStreamSource?: (stream: StreamMetaInfo) => void;
   isSaved: boolean;
   downloadStatus?: TrackDownloadStatus;
   queueOpen: boolean;
@@ -87,7 +97,12 @@ export function PersistentPlayer({
   queueCount,
   isRefillingAutoQueue,
   eqEnabled,
+  dspActive = false,
   playbackSpeed,
+  streamMeta,
+  sponsorSegments = [],
+  onSampleVisualizerLevels,
+  onSwitchStreamSource,
   isSaved,
   downloadStatus = "idle",
   queueOpen,
@@ -119,10 +134,39 @@ export function PersistentPlayer({
 }: PersistentPlayerProps) {
   const [sleepMenuOpen, setSleepMenuOpen] = React.useState(false);
   const [hoverRatio, setHoverRatio] = React.useState<number | null>(null);
+  const [fftLevels, setFftLevels] = React.useState<number[] | null>(null);
+  const [sourceMenuOpen, setSourceMenuOpen] = React.useState(false);
+  const [altStreams, setAltStreams] = React.useState<StreamMetaInfo[]>([]);
+  const [altLoading, setAltLoading] = React.useState(false);
   const sleepTimerControlRef = React.useRef<HTMLDivElement>(null);
+  const sourceControlRef = React.useRef<HTMLDivElement>(null);
   const sleepClock = `${Math.floor(sleepTimerRemainingSeconds / 60)}:${String(
     sleepTimerRemainingSeconds % 60
   ).padStart(2, "0")}`;
+
+  React.useEffect(() => {
+    if (!playing || !dspActive || !onSampleVisualizerLevels) {
+      const clearTimer = window.setTimeout(() => setFftLevels(null), 0);
+      return () => window.clearTimeout(clearTimer);
+    }
+    let rafId = 0;
+    const tick = () => {
+      const levels = onSampleVisualizerLevels(7);
+      setFftLevels(levels);
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [playing, dspActive, onSampleVisualizerLevels]);
+
+  React.useEffect(() => {
+    if (!sourceMenuOpen) return;
+    const onDown = (event: PointerEvent) => {
+      if (!sourceControlRef.current?.contains(event.target as Node)) setSourceMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [sourceMenuOpen]);
 
   const waveformBars = React.useMemo(() => {
     const seedText = `${track?.videoId || ""}:${track?.id || ""}:${track?.title || "rewind"}`;
@@ -289,8 +333,20 @@ export function PersistentPlayer({
           </button>
         </div>
 
-        <div className={`player-visualizer ${playing ? "is-active" : ""}`} aria-label={playing ? "Audio visualizer active" : "Audio visualizer paused"}>
-          {[1, 2, 3, 4, 5, 6, 7].map((bar) => <i key={bar} style={{ "--bar-delay": `${bar * 0.08}s` } as React.CSSProperties} />)}
+        <div
+          className={`player-visualizer ${playing ? "is-active" : ""} ${fftLevels ? "is-real-fft" : ""}`}
+          aria-label={fftLevels ? "Real-time FFT audio visualizer" : playing ? "Audio visualizer active" : "Audio visualizer paused"}
+        >
+          {[0, 1, 2, 3, 4, 5, 6].map((idx) => (
+            <i
+              key={idx}
+              style={
+                fftLevels
+                  ? { height: `${Math.round(fftLevels[idx] * 14)}px`, animation: "none" }
+                  : ({ "--bar-delay": `${(idx + 1) * 0.08}s` } as React.CSSProperties)
+              }
+            />
+          ))}
         </div>
 
         <div className="player-timeline">
@@ -329,6 +385,22 @@ export function PersistentPlayer({
                 );
               })}
             </div>
+            {duration > 0 && sponsorSegments.length > 0 && (
+              <div className="player-sponsor-ticks" aria-hidden="true">
+                {sponsorSegments.map((seg, idx) => {
+                  const leftPct = Math.min(99, Math.max(0, (seg.startTime / duration) * 100));
+                  const widthPct = Math.max(0.8, Math.min(100 - leftPct, ((seg.endTime - seg.startTime) / duration) * 100));
+                  return (
+                    <span
+                      key={`${seg.category}-${idx}`}
+                      className="player-sponsor-tick"
+                      style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                      title={`SponsorBlock: ${seg.category.replace("_", " ")} (${clock(seg.startTime)}–${clock(seg.endTime)})`}
+                    />
+                  );
+                })}
+              </div>
+            )}
             {hoverRatio !== null && hoverSeconds !== null && (
               <span
                 className="player-hover-timestamp"
@@ -358,16 +430,59 @@ export function PersistentPlayer({
       </div>
 
       <div className="player-extra">
-        {playbackSpeed !== 1 ? (
-          <button type="button" className="source-label is-speed-badge" onClick={onOpenEq} title="Playback speed (click to adjust in Settings & EQ)">
-            {playbackSpeed}x
-          </button>
-        ) : (
-          <span className="source-label">
+        <div className="source-quality-control" ref={sourceControlRef}>
+          <button
+            type="button"
+            className={`source-label ${playbackSpeed !== 1 ? "is-speed-badge" : "is-interactive-source"}`}
+            onClick={() => {
+              const nextOpen = !sourceMenuOpen;
+              setSourceMenuOpen(nextOpen);
+              if (nextOpen && track?.videoId) {
+                setAltLoading(true);
+                void fetchAlternateStreams(track.videoId, track.title, track.artist)
+                  .then((list) => setAltStreams(list))
+                  .finally(() => setAltLoading(false));
+              }
+            }}
+            title="Inspect audio stream quality & switch provider"
+            aria-expanded={sourceMenuOpen}
+          >
             <i />
-            FULL TRACK
-          </span>
-        )}
+            {playbackSpeed !== 1
+              ? `${playbackSpeed}x`
+              : streamMeta
+              ? `${streamMeta.bitrateKbps}k ${streamMeta.codec}`
+              : "HQ AUDIO"}
+          </button>
+          {sourceMenuOpen && (
+            <div className="sleep-timer-menu source-quality-menu" role="dialog" aria-label="Stream source and quality">
+              <strong>
+                {streamMeta
+                  ? `${streamMeta.provider} · ${streamMeta.bitrateKbps} kbps ${streamMeta.codec}`
+                  : "Audio Stream Sources"}
+              </strong>
+              {altLoading ? (
+                <span className="source-menu-note">Probing available audio providers…</span>
+              ) : altStreams.length > 0 ? (
+                altStreams.map((cand, idx) => (
+                  <button
+                    key={`${cand.provider}-${idx}`}
+                    type="button"
+                    className={streamMeta?.provider === cand.provider && streamMeta?.codec === cand.codec ? "is-active-timer" : ""}
+                    onClick={() => {
+                      onSwitchStreamSource?.(cand);
+                      setSourceMenuOpen(false);
+                    }}
+                  >
+                    {cand.provider} · {cand.bitrateKbps}k {cand.codec}
+                  </button>
+                ))
+              ) : (
+                <span className="source-menu-note">Using optimal cached audio stream.</span>
+              )}
+            </div>
+          )}
+        </div>
         <button
           type="button"
           className={`icon-button ${lyricsOpen ? "enabled" : ""}`}

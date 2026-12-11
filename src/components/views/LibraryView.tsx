@@ -4,11 +4,12 @@ import React from "react";
 import { ArrowRight, CalendarDays, Heart, History, Play, Radio, X } from "lucide-react";
 import { TrackRow, type TrackDownloadStatus } from "@/components/track/TrackRow";
 import type { TimeTrack } from "@/lib/time/types";
-import type { View } from "@/types/music";
+import type { FavoriteArtist, View } from "@/types/music";
 
 interface LibraryViewProps {
   mode: "collection" | "memories";
   favorites: TimeTrack[];
+  favoriteArtists?: FavoriteArtist[];
   history: Array<{ id: string; playedAt: number | string | Date; track: TimeTrack }>;
   memoryDate: string;
   today: string;
@@ -27,6 +28,7 @@ interface LibraryViewProps {
   onDownload: (track: TimeTrack) => void;
   onOpenDetails: (track: TimeTrack) => void;
   onOpenArtist: (artist: string) => void;
+  onOpenAlbum?: (album: { title: string; artist: string; artworkUrl?: string }) => void;
   onPlayLikedRadio: () => void;
 }
 
@@ -38,6 +40,7 @@ function localDay(value: string | Date | number) {
 export function LibraryView({
   mode,
   favorites,
+  favoriteArtists = [],
   history,
   memoryDate,
   today,
@@ -56,6 +59,7 @@ export function LibraryView({
   onDownload,
   onOpenDetails,
   onOpenArtist,
+  onOpenAlbum,
   onPlayLikedRadio,
 }: LibraryViewProps) {
   if (mode === "collection") {
@@ -79,6 +83,41 @@ export function LibraryView({
           </div>
         </div>
 
+        {favoriteArtists.length > 0 && (
+          <section className="followed-artists-section" aria-label="Followed artists">
+            <div className="section-header">
+              <div>
+                <h2>
+                  Followed Artists <span className="small-count">{favoriteArtists.length}</span>
+                </h2>
+                <p>Click any artist to open their discography, albums &amp; top tracks.</p>
+              </div>
+            </div>
+            <div className="artist-peers-avatar-grid">
+              {favoriteArtists.map((artist) => (
+                <button
+                  key={artist.name}
+                  type="button"
+                  className="artist-peer-card"
+                  onClick={() => onOpenArtist(artist.name)}
+                >
+                  <span className="artist-peer-avatar">
+                    {artist.artworkUrl ? (
+                      <img src={artist.artworkUrl} alt={artist.name} loading="lazy" />
+                    ) : (
+                      <b>{artist.name.slice(0, 2).toUpperCase()}</b>
+                    )}
+                  </span>
+                  <span className="artist-peer-meta">
+                    <strong>{artist.name}</strong>
+                    <small>Followed Artist</small>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
         {favorites.length ? (
           <div className="recording-list collection-list">
             {favorites.map((track, index) => (
@@ -100,6 +139,7 @@ export function LibraryView({
                 onDownload={onDownload}
                 onOpenDetails={onOpenDetails}
                 onOpenArtist={onOpenArtist}
+                onOpenAlbum={onOpenAlbum}
               />
             ))}
           </div>
@@ -199,6 +239,7 @@ export function LibraryView({
                 onDownload={onDownload}
                 onOpenDetails={onOpenDetails}
                 onOpenArtist={onOpenArtist}
+                onOpenAlbum={onOpenAlbum}
               />
             ))}
           </div>

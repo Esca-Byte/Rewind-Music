@@ -27,6 +27,7 @@ interface TopbarProps {
   setQuery: (q: string) => void;
   activePlaylist: ActivePlaylistDisplay;
   selectedArtist?: string;
+  selectedAlbumTitle?: string;
   recentSearches?: string[];
   allTracks?: TimeTrack[];
   isMaximized: boolean;
@@ -57,6 +58,7 @@ const navLabels: Record<View, string> = {
   search: "Search",
   settings: "Settings",
   artist: "Artist Hub",
+  album: "Album",
 };
 
 type AutocompleteItem =
@@ -69,6 +71,7 @@ export function Topbar({
   setQuery,
   activePlaylist,
   selectedArtist,
+  selectedAlbumTitle,
   recentSearches = [],
   allTracks = [],
   isMaximized,
@@ -199,6 +202,8 @@ export function Topbar({
         return "Preferences & Studio EQ";
       case "artist":
         return selectedArtist || "Artist Spotlight";
+      case "album":
+        return selectedAlbumTitle || "Album Details";
       default:
         return "Your Music";
     }

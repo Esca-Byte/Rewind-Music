@@ -90,5 +90,41 @@ export function useListeningStats() {
     });
   }, []);
 
-  return { stats, record };
+  const restoreStats = useCallback((snapshot: ListeningStatsSnapshot, mode: "merge" | "replace") => {
+    setStats((prev) => {
+      const mergeCounts = (left: Record<string, number>, right: Record<string, number>) => {
+        const out = { ...left };
+        for (const [k, v] of Object.entries(right)) {
+          out[k] = (out[k] || 0) + (Number(v) || 0);
+        }
+        return out;
+      };
+      const next: ListeningStatsSnapshot =
+        mode === "replace"
+          ? {
+              totalSeconds: Number(snapshot.totalSeconds) || 0,
+              playCount: Number(snapshot.playCount) || 0,
+              artists: snapshot.artists || {},
+              genres: snapshot.genres || {},
+              days: snapshot.days || {},
+              tracks: snapshot.tracks || {},
+            }
+          : {
+              totalSeconds: prev.totalSeconds + (Number(snapshot.totalSeconds) || 0),
+              playCount: prev.playCount + (Number(snapshot.playCount) || 0),
+              artists: mergeCounts(prev.artists, snapshot.artists || {}),
+              genres: mergeCounts(prev.genres, snapshot.genres || {}),
+              days: mergeCounts(prev.days, snapshot.days || {}),
+              tracks: mergeCounts(prev.tracks, snapshot.tracks || {}),
+            };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        /* optional */
+      }
+      return next;
+    });
+  }, []);
+
+  return { stats, record, restoreStats };
 }

@@ -65,6 +65,7 @@ interface ExploreViewProps {
   onDownload: (track: TimeTrack) => void;
   onOpenDetails: (track: TimeTrack) => void;
   onOpenArtist: (artist: string) => void;
+  onOpenAlbum?: (album: { title: string; artist: string; artworkUrl?: string }) => void;
 }
 
 type HomeMixCard = {
@@ -113,6 +114,7 @@ export function ExploreView({
   onDownload,
   onOpenDetails,
   onOpenArtist,
+  onOpenAlbum,
 }: ExploreViewProps) {
   const featuredSlides = curatedPlaylists.slice(0, 4);
   const [featuredIndex, setFeaturedIndex] = React.useState(0);
@@ -525,6 +527,7 @@ export function ExploreView({
                   onDownload={onDownload}
                   onOpenDetails={onOpenDetails}
                   onOpenArtist={onOpenArtist}
+                  onOpenAlbum={onOpenAlbum}
                 />
               ))}
             </div>

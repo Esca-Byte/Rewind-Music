@@ -10,6 +10,13 @@ import React, {
 import { Check, DownloadCloud, Rewind, WifiOff, X } from "lucide-react";
 
 import { openUpdateDownload } from "@/lib/app-updates";
+import { extractAlbumAccentHex } from "@/lib/dynamic-color";
+import { persistEqState } from "@/lib/audio-eq";
+import {
+  buildFullVaultBackup,
+  downloadVaultBackupFile,
+  parseFullVaultBackup,
+} from "@/lib/vault-backup";
 
 import {
   playlists,
@@ -91,6 +98,7 @@ import { DownloadsView } from "@/components/views/DownloadsView";
 import { SettingsView } from "@/components/views/SettingsView";
 import { StatsView } from "@/components/views/StatsView";
 import { ArtistView } from "@/components/views/ArtistView";
+import { AlbumView, type SelectedAlbumRef } from "@/components/views/AlbumView";
 import { HomeRightRail } from "@/components/layout/HomeRightRail";
 
 // Core hooks & plugins
@@ -114,6 +122,7 @@ const SPOTIFY_SYNC_CACHE_KEY = "rewind_spotify_sync_cache_v1";
 const SEARCH_CACHE_KEY = "rewind_search_cache_v1";
 const RECENT_SEARCHES_KEY = "rewind_recent_searches_v1";
 const SAVED_PLAYLISTS_CACHE_KEY = "rewind_saved_playlists_v1";
+const DYNAMIC_COLOR_STORAGE_KEY = "rewind-dynamic-album-color";
 
 type CachedSpotifyTrack = {
   sourceId: string;
@@ -224,6 +233,7 @@ export function TimeMachine() {
   const [navHistory, setNavHistory] = useState<View[]>(["explore"]);
   const [navIndex, setNavIndex] = useState(0);
   const [selectedArtist, setSelectedArtist] = useState("");
+  const [selectedAlbum, setSelectedAlbum] = useState<SelectedAlbumRef | null>(null);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<TimeTrack[]>([]);
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
@@ -280,6 +290,11 @@ export function TimeMachine() {
   // Navigation history & window controls
   const [isMaximized, setIsMaximized] = useState(false);
   const [theme, setTheme] = useState<AppTheme>("aurora");
+  const [dynamicColorEnabled, setDynamicColorEnabled] = useState<boolean>(() => {
+    if (typeof window === "undefined") return true;
+    return localStorage.getItem(DYNAMIC_COLOR_STORAGE_KEY) !== "false";
+  });
+  const [dynamicAccent, setDynamicAccent] = useState<{ cover: string; hex: string } | null>(null);
 
   const searchInput = useRef<HTMLInputElement>(null);
   const searchId = useRef(0);
@@ -348,6 +363,9 @@ export function TimeMachine() {
     {
       volumeMultiplier: sleepTimer.fadeMultiplier,
       onBeforeAdvanceOnEnded: sleepTimer.consumeStopAfterCurrent,
+      onSponsorSkipped: (category) => {
+        notify(`Skipped ${category.replace("_", " ")} segment (SponsorBlock)`);
+      },
     }
   );
   useEffect(() => {
@@ -1062,6 +1080,134 @@ export function TimeMachine() {
       navigate("artist");
     },
     [navigate]
+  );
+
+  const openAlbum = useCallback(
+    (albumRef: SelectedAlbumRef) => {
+      if (!albumRef?.title?.trim()) return;
+      setSelectedAlbum(albumRef);
+      navigate("album");
+    },
+    [navigate]
+  );
+
+  const handleToggleFollowArtist = useCallback(
+    (name: string, artworkUrl?: string) => {
+      const followed = library.toggleFavoriteArtist(name, artworkUrl);
+      notify(followed ? `Following ${name}` : `Unfollowed ${name}`);
+    },
+    [library, notify]
+  );
+
+  const handleExportFullVault = useCallback(() => {
+    const backup = buildFullVaultBackup({
+      favorites: library.favorites,
+      history: library.history,
+      favoriteArtists: library.favoriteArtists,
+      customPlaylists,
+      savedPlaylistIds,
+      listeningStats: listeningStats.stats,
+      tasteProfile,
+      eqState: player.eqState,
+      preferences: {
+        theme,
+        crossfadeSeconds: player.crossfadeSeconds,
+        sponsorBlockEnabled: player.sponsorBlockEnabled,
+        dynamicColorEnabled,
+      },
+    });
+    downloadVaultBackupFile(backup);
+    notify(
+      `Exported full vault (${library.favorites.length} favorites, ${customPlaylists.length} playlists)`
+    );
+  }, [
+    customPlaylists,
+    dynamicColorEnabled,
+    library.favoriteArtists,
+    library.favorites,
+    library.history,
+    listeningStats.stats,
+    notify,
+    player.crossfadeSeconds,
+    player.eqState,
+    player.sponsorBlockEnabled,
+    savedPlaylistIds,
+    tasteProfile,
+    theme,
+  ]);
+
+  const handleImportFullVault = useCallback(
+    async (file: File, mode: "merge" | "replace") => {
+      try {
+        const vault = parseFullVaultBackup(await file.text());
+        library.restoreLibrarySnapshot(
+          {
+            favorites: vault.favorites,
+            history: vault.history,
+            favoriteArtists: vault.favoriteArtists,
+          },
+          mode
+        );
+
+        if (mode === "replace") {
+          persistCustomPlaylists(vault.customPlaylists.slice(0, 120));
+          setSavedPlaylistIds(vault.savedPlaylistIds);
+        } else {
+          const mergedPl = new Map(customPlaylists.map((p) => [p.id, p]));
+          vault.customPlaylists.forEach((p) => mergedPl.set(p.id, p));
+          persistCustomPlaylists(Array.from(mergedPl.values()).slice(0, 120));
+          setSavedPlaylistIds((prev) => Array.from(new Set([...prev, ...vault.savedPlaylistIds])));
+        }
+
+        if (vault.listeningStats) {
+          listeningStats.restoreStats(vault.listeningStats, mode);
+        }
+        if (vault.tasteProfile) {
+          setTasteProfile(vault.tasteProfile);
+          writeTasteProfile(vault.tasteProfile);
+        }
+        if (vault.eqState) {
+          persistEqState(vault.eqState);
+        }
+        if (vault.preferences) {
+          if (vault.preferences.theme) {
+            setTheme(vault.preferences.theme);
+            try {
+              localStorage.setItem("rewind-app-theme", vault.preferences.theme);
+            } catch {
+              /* optional */
+            }
+          }
+          if (typeof vault.preferences.crossfadeSeconds === "number") {
+            player.setCrossfadeSeconds(vault.preferences.crossfadeSeconds);
+          }
+          if (typeof vault.preferences.sponsorBlockEnabled === "boolean") {
+            player.setSponsorBlockEnabled(vault.preferences.sponsorBlockEnabled);
+          }
+          if (typeof vault.preferences.dynamicColorEnabled === "boolean") {
+            setDynamicColorEnabled(vault.preferences.dynamicColorEnabled);
+            try {
+              localStorage.setItem(DYNAMIC_COLOR_STORAGE_KEY, String(vault.preferences.dynamicColorEnabled));
+            } catch {
+              /* optional */
+            }
+          }
+        }
+        notify(
+          `${mode === "replace" ? "Restored" : "Merged"} full Rewind vault (${vault.favorites.length} favorites, ${vault.customPlaylists.length} playlists)`
+        );
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "Could not import Rewind vault backup.");
+      }
+    },
+    [
+      customPlaylists,
+      library,
+      listeningStats,
+      notify,
+      persistCustomPlaylists,
+      player,
+    ]
   );
 
   const selectPlaylistOnDemand = useCallback(
@@ -1857,6 +2003,25 @@ export function TimeMachine() {
     }
   }, [view, syncDownloads]);
 
+  useEffect(() => {
+    const isDark = theme === "aurora" || theme === "midnight" || theme === "cyberpunk";
+    if (!dynamicColorEnabled || player.status === "idle") {
+      const clearTimer = window.setTimeout(() => setDynamicAccent(null), 0);
+      return () => window.clearTimeout(clearTimer);
+    }
+    const cover = getTrackCoverUrl(player.track);
+    if (!cover) return;
+    let cancelled = false;
+    void extractAlbumAccentHex(cover, isDark).then((hex) => {
+      if (!cancelled && hex) {
+        setDynamicAccent({ cover, hex });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [dynamicColorEnabled, player.status, player.track, theme]);
+
   useEffect(
     () => () => {
       searchAbort.current?.abort();
@@ -1865,11 +2030,21 @@ export function TimeMachine() {
     []
   );
 
+  const appRootStyle = useMemo<React.CSSProperties>(() => {
+    if (!dynamicColorEnabled || !dynamicAccent?.hex) return {};
+    return {
+      "--era-accent": dynamicAccent.hex,
+      "--era-tint": `color-mix(in srgb, ${dynamicAccent.hex} 12%, var(--era-paper))`,
+      "--dynamic-album-accent": dynamicAccent.hex,
+    } as React.CSSProperties;
+  }, [dynamicAccent, dynamicColorEnabled]);
+
   return (
     <div
       className={`rewind-app theme-${theme} ${
         theme === "aurora" || theme === "midnight" || theme === "cyberpunk" ? "dark-theme" : "light-theme"
-      }`}
+      } ${dynamicColorEnabled && dynamicAccent?.hex ? "has-dynamic-accent" : ""}`}
+      style={appRootStyle}
     >
       {/* NUCLEAR-STYLE UNIFIED TOPBAR */}
       <Topbar
@@ -1878,6 +2053,7 @@ export function TimeMachine() {
         setQuery={setQuery}
         activePlaylist={activePlaylist}
         selectedArtist={selectedArtist}
+        selectedAlbumTitle={selectedAlbum?.title}
         recentSearches={recentSearches}
         allTracks={allTracks}
         isMaximized={isMaximized}
@@ -2007,6 +2183,7 @@ export function TimeMachine() {
               onDownload={triggerDownload}
               onOpenDetails={setDetails}
               onOpenArtist={openArtist}
+              onOpenAlbum={openAlbum}
             />
           )}
 
@@ -2042,6 +2219,7 @@ export function TimeMachine() {
               onDownload={triggerDownload}
               onOpenDetails={setDetails}
               onOpenArtist={openArtist}
+              onOpenAlbum={openAlbum}
               onRemoveTrackFromPlaylist={handleRemoveTrackFromPlaylist}
               onExportPlaylists={handleExportPlaylists}
               onImportPlaylists={(file) => void handleImportPlaylists(file)}
@@ -2087,10 +2265,13 @@ export function TimeMachine() {
               localTracks={recommendationPool}
               currentTrackVideoId={player.track?.videoId}
               isPlaying={playing}
+              isFollowed={library.isArtistFollowed(selectedArtist)}
+              onToggleFollowArtist={handleToggleFollowArtist}
               isSaved={isSaved}
               getDownloadStatus={getTrackDownloadStatus}
               onBack={goBack}
               onOpenArtist={openArtist}
+              onOpenAlbum={openAlbum}
               onRunSearch={(term) => {
                 setQuery(term);
                 void runSearch(term, false);
@@ -2109,10 +2290,55 @@ export function TimeMachine() {
             />
           )}
 
+          {view === "album" && selectedAlbum && (
+            <AlbumView
+              album={selectedAlbum}
+              localTracks={recommendationPool}
+              currentTrackVideoId={player.track?.videoId}
+              isPlaying={playing}
+              isSaved={isSaved}
+              getDownloadStatus={getTrackDownloadStatus}
+              onBack={goBack}
+              onOpenArtist={openArtist}
+              onChooseTrack={player.choose}
+              onPlayNext={(track) => {
+                player.playNext(track);
+                notify(`Playing "${track.title}" next`);
+              }}
+              onAddToQueue={handleAddToQueue}
+              onQueueAlbum={(tracks, title) => {
+                let added = 0;
+                tracks.forEach((t) => {
+                  const res = player.addToQueue(t);
+                  if (res === "added") added += 1;
+                });
+                notify(added ? `Added ${added} tracks from ${title} to queue` : `${title} is already in queue`);
+              }}
+              onSaveAllAlbumTracks={(tracks, title) => {
+                void (async () => {
+                  let count = 0;
+                  for (const t of tracks) {
+                    if (!isSaved(t)) {
+                      const ok = await library.favorite(t, true);
+                      if (ok) count += 1;
+                    }
+                  }
+                  notify(count ? `Saved ${count} tracks from ${title}` : `All tracks from ${title} already saved`);
+                })();
+              }}
+              onStartRadio={(track) => handleStartSongRadio(track)}
+              onOpenAddToPlaylist={setAddToPlaylistTrack}
+              onToggleFavorite={favorite}
+              onDownload={triggerDownload}
+              onOpenDetails={setDetails}
+            />
+          )}
+
           {view === "collection" && (
             <LibraryView
               mode="collection"
               favorites={library.favorites}
+              favoriteArtists={library.favoriteArtists}
               history={library.history}
               memoryDate={memoryDate}
               today={today}
@@ -2134,6 +2360,7 @@ export function TimeMachine() {
               onDownload={triggerDownload}
               onOpenDetails={setDetails}
               onOpenArtist={openArtist}
+              onOpenAlbum={openAlbum}
               onPlayLikedRadio={playLikedRadio}
             />
           )}
@@ -2163,6 +2390,7 @@ export function TimeMachine() {
               onDownload={triggerDownload}
               onOpenDetails={setDetails}
               onOpenArtist={openArtist}
+              onOpenAlbum={openAlbum}
               onPlayLikedRadio={playLikedRadio}
             />
           )}
@@ -2232,6 +2460,23 @@ export function TimeMachine() {
                 player.setNormalizeLoudness(enabled);
                 notify(enabled ? "Loudness normalization enabled" : "Loudness normalization off");
               }}
+              sponsorBlockEnabled={player.sponsorBlockEnabled}
+              onSetSponsorBlockEnabled={(enabled) => {
+                player.setSponsorBlockEnabled(enabled);
+                notify(enabled ? "SponsorBlock auto-skip enabled" : "SponsorBlock auto-skip off");
+              }}
+              dynamicColorEnabled={dynamicColorEnabled}
+              onSetDynamicColorEnabled={(enabled) => {
+                setDynamicColorEnabled(enabled);
+                try {
+                  localStorage.setItem(DYNAMIC_COLOR_STORAGE_KEY, String(enabled));
+                } catch {
+                  /* optional */
+                }
+                notify(enabled ? "Dynamic album-art colors enabled" : "Using fixed theme colors");
+              }}
+              onExportFullVault={handleExportFullVault}
+              onImportFullVault={(file, mode) => void handleImportFullVault(file, mode)}
               appUpdates={appUpdates}
             />
           )}
@@ -2306,7 +2551,15 @@ export function TimeMachine() {
         queueCount={player.queue.length}
         isRefillingAutoQueue={player.isRefillingAutoQueue}
         eqEnabled={player.eqState.enabled}
+        dspActive={player.eqState.enabled || player.eqState.normalizeLoudness}
         playbackSpeed={player.eqState.playbackSpeed}
+        streamMeta={player.streamMeta}
+        sponsorSegments={player.sponsorBlockEnabled ? player.sponsorSegments : []}
+        onSampleVisualizerLevels={player.sampleVisualizerLevels}
+        onSwitchStreamSource={(streamInfo) => {
+          player.switchStreamSource(streamInfo);
+          notify(`Switched stream to ${streamInfo.provider} (${streamInfo.bitrateKbps}k ${streamInfo.codec})`);
+        }}
         isSaved={isSaved(player.track)}
         downloadStatus={getTrackDownloadStatus(player.track)}
         queueOpen={queueOpen}

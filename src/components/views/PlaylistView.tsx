@@ -64,6 +64,7 @@ interface PlaylistViewProps {
   onDownload: (track: TimeTrack) => void;
   onOpenDetails: (track: TimeTrack) => void;
   onOpenArtist: (artist: string) => void;
+  onOpenAlbum?: (album: { title: string; artist: string; artworkUrl?: string }) => void;
   onRemoveTrackFromPlaylist: (playlistId: string, trackIndex: number) => void;
   onExportPlaylists: () => void;
   onImportPlaylists: (file: File) => void;
@@ -99,6 +100,7 @@ export function PlaylistView({
   onDownload,
   onOpenDetails,
   onOpenArtist,
+  onOpenAlbum,
   onRemoveTrackFromPlaylist,
   onExportPlaylists,
   onImportPlaylists,
@@ -479,6 +481,7 @@ export function PlaylistView({
                 onDownload={onDownload}
                 onOpenDetails={onOpenDetails}
                 onOpenArtist={onOpenArtist}
+                onOpenAlbum={onOpenAlbum}
                 onRemoveFromPlaylist={(plId) => onRemoveTrackFromPlaylist(plId, originalIndex)}
               />
             ))}

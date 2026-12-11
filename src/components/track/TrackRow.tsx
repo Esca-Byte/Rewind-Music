@@ -43,6 +43,7 @@ interface TrackRowProps {
   onDownload: (track: TimeTrack) => void;
   onOpenDetails?: (track: TimeTrack) => void;
   onOpenArtist?: (artist: string) => void;
+  onOpenAlbum?: (album: { title: string; artist: string; artworkUrl?: string }) => void;
   onRemoveFromPlaylist?: (playlistId: string, index: number) => void;
 }
 
@@ -66,6 +67,7 @@ export function TrackRow({
   onDownload,
   onOpenDetails,
   onOpenArtist,
+  onOpenAlbum,
   onRemoveFromPlaylist,
 }: TrackRowProps) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -200,7 +202,26 @@ export function TrackRow({
       </div>
 
       <span className="row-album">
-        {track.album && !/^[&,•·\-–—/|]+$/.test(track.album.trim()) ? track.album : "Single"}
+        {(() => {
+          const cleanAlbum =
+            track.album && !/^[&,•·\-–—/|]+$/.test(track.album.trim()) ? track.album : "Single";
+          if (onOpenAlbum && cleanAlbum !== "Single" && cleanAlbum !== "Rewind Downloads") {
+            return (
+              <button
+                type="button"
+                className="row-album-link"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenAlbum({ title: cleanAlbum, artist: track.artist, artworkUrl: track.cover });
+                }}
+                title={`Open album ${cleanAlbum}`}
+              >
+                {cleanAlbum}
+              </button>
+            );
+          }
+          return cleanAlbum;
+        })()}
       </span>
       <span className="row-year">{track.year ?? "—"}</span>
       <span className="row-length">{clock(track.duration)}</span>

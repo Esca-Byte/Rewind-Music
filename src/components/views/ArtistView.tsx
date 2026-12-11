@@ -3,12 +3,14 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
+  Check,
   Disc3,
   LoaderCircle,
   Play,
   Radio,
   Shuffle,
   Sparkles,
+  UserPlus,
   Users,
 } from "lucide-react";
 import { TrackRow, type TrackDownloadStatus } from "@/components/track/TrackRow";
@@ -28,10 +30,13 @@ interface ArtistViewProps {
   localTracks: TimeTrack[];
   currentTrackVideoId?: string;
   isPlaying: boolean;
+  isFollowed?: boolean;
+  onToggleFollowArtist?: (name: string, artworkUrl?: string) => void;
   isSaved: (track: TimeTrack) => boolean;
   getDownloadStatus?: (track: TimeTrack) => TrackDownloadStatus;
   onBack: () => void;
   onOpenArtist: (artist: string) => void;
+  onOpenAlbum?: (album: { id?: string; title: string; artist: string; year?: string; artworkUrl?: string; releaseType?: string }) => void;
   onRunSearch?: (query: string) => void;
   onChooseTrack: (track: TimeTrack, list: TimeTrack[]) => void;
   onPlayNext: (track: TimeTrack) => void;
@@ -48,10 +53,13 @@ export function ArtistView({
   localTracks,
   currentTrackVideoId,
   isPlaying,
+  isFollowed = false,
+  onToggleFollowArtist,
   isSaved,
   getDownloadStatus,
   onBack,
   onOpenArtist,
+  onOpenAlbum,
   onRunSearch,
   onChooseTrack,
   onPlayNext,
@@ -244,6 +252,17 @@ export function ArtistView({
                 <Radio size={15} /> Artist Radio
               </button>
             )}
+            {onToggleFollowArtist && (
+              <button
+                type="button"
+                className={`quiet-button ${isFollowed ? "is-followed-artist" : ""}`}
+                onClick={() => onToggleFollowArtist(cleanName, heroPortrait || undefined)}
+                aria-pressed={isFollowed}
+              >
+                {isFollowed ? <Check size={15} /> : <UserPlus size={15} />}
+                {isFollowed ? "Following" : "Follow Artist"}
+              </button>
+            )}
           </div>
         </div>
       </section>
@@ -264,8 +283,19 @@ export function ArtistView({
                 key={album.id}
                 type="button"
                 className="artist-album-card"
-                onClick={() => onRunSearch?.(`${cleanName} ${album.title}`)}
-                title={`Search ${album.title} by ${cleanName}`}
+                onClick={() =>
+                  onOpenAlbum
+                    ? onOpenAlbum({
+                        id: album.id,
+                        title: album.title,
+                        artist: cleanName,
+                        year: album.year,
+                        artworkUrl: album.artworkUrl,
+                        releaseType: album.releaseType,
+                      })
+                    : onRunSearch?.(`${cleanName} ${album.title}`)
+                }
+                title={`Open ${album.title} by ${cleanName}`}
               >
                 <div className="artist-album-cover">
                   {album.artworkUrl ? (

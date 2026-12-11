@@ -54,7 +54,13 @@ export interface DownloadedSong {
   downloadStatus?: "downloading" | "downloaded" | "error";
 }
 
-export type View = "explore" | "playlists" | "collection" | "memories" | "downloads" | "stats" | "search" | "settings" | "artist";
+export interface FavoriteArtist {
+  name: string;
+  artworkUrl?: string;
+  followedAt: number;
+}
+
+export type View = "explore" | "playlists" | "collection" | "memories" | "downloads" | "stats" | "search" | "settings" | "artist" | "album";
 
 export type AppTheme = "aurora" | "analog" | "midnight" | "nordic" | "cyberpunk" | "sunset";
 

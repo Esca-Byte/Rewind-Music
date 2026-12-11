@@ -18,6 +18,9 @@ import {
   SlidersHorizontal,
   Gauge,
   Volume2,
+  FastForward,
+  FileUp,
+  HardDriveDownload,
 } from "lucide-react";
 import type { AppTheme, ThemeOption, View } from "@/types/music";
 import type { TasteProfile } from "@/lib/time/taste-onboarding";
@@ -122,6 +125,12 @@ interface SettingsViewProps {
   onApplyEqPreset: (presetName: string) => void;
   onSetPlaybackSpeed: (speed: number) => void;
   onSetNormalizeLoudness: (enabled: boolean) => void;
+  sponsorBlockEnabled: boolean;
+  onSetSponsorBlockEnabled: (enabled: boolean) => void;
+  dynamicColorEnabled: boolean;
+  onSetDynamicColorEnabled: (enabled: boolean) => void;
+  onExportFullVault: () => void;
+  onImportFullVault: (file: File, mode: "merge" | "replace") => void;
   appUpdates: AppUpdatesState;
 }
 
@@ -140,9 +149,17 @@ export function SettingsView({
   onApplyEqPreset,
   onSetPlaybackSpeed,
   onSetNormalizeLoudness,
+  sponsorBlockEnabled,
+  onSetSponsorBlockEnabled,
+  dynamicColorEnabled,
+  onSetDynamicColorEnabled,
+  onExportFullVault,
+  onImportFullVault,
   appUpdates,
 }: SettingsViewProps) {
   const currentThemeObj = APP_THEMES.find((t) => t.id === currentTheme) || APP_THEMES[0];
+  const vaultMergeInputRef = React.useRef<HTMLInputElement>(null);
+  const vaultReplaceInputRef = React.useRef<HTMLInputElement>(null);
 
   return (
     <div className="settings-page">
@@ -253,6 +270,27 @@ export function SettingsView({
               <span>{seconds === 0 ? "Prebuffered transition; network may still buffer" : "Crossfade overlap"}</span>
             </button>
           ))}
+        </div>
+
+        <div className="update-settings-card smart-queue-settings-card">
+          <div className="update-settings-copy">
+            <strong>
+              <FastForward size={14} style={{ display: "inline", verticalAlign: "-2px", marginRight: 6 }} />
+              SponsorBlock Non-Music Auto-Skip
+            </strong>
+            <span>
+              Automatically skips spoken intros, video outros, and non-music sponsor segments using community SponsorBlock timestamps.
+            </span>
+          </div>
+          <button
+            type="button"
+            className={`settings-toggle ${sponsorBlockEnabled ? "active" : ""}`}
+            onClick={() => onSetSponsorBlockEnabled(!sponsorBlockEnabled)}
+            aria-pressed={sponsorBlockEnabled}
+            aria-label="Enable SponsorBlock auto-skip"
+          >
+            <span />
+          </button>
         </div>
 
         <div className="update-settings-card smart-queue-settings-card">
@@ -399,6 +437,27 @@ export function SettingsView({
             </div>
           </div>
         </div>
+
+        <div className="update-settings-card smart-queue-settings-card">
+          <div className="update-settings-copy">
+            <strong>
+              <Sparkles size={14} style={{ display: "inline", verticalAlign: "-2px", marginRight: 6 }} />
+              Dynamic Album-Art Accent &amp; Ambient Glow
+            </strong>
+            <span>
+              Adapts player accent colors and Now Playing lighting from the active track&apos;s album cover artwork while preserving text legibility.
+            </span>
+          </div>
+          <button
+            type="button"
+            className={`settings-toggle ${dynamicColorEnabled ? "active" : ""}`}
+            onClick={() => onSetDynamicColorEnabled(!dynamicColorEnabled)}
+            aria-pressed={dynamicColorEnabled}
+            aria-label="Enable Dynamic Album-Art Accent"
+          >
+            <span />
+          </button>
+        </div>
       </section>
 
       <section className="settings-section update-settings-section">
@@ -490,6 +549,66 @@ export function SettingsView({
         )}
       </section>
 
+      <section className="settings-section vault-backup-section">
+        <div className="section-header">
+          <div>
+            <h2>
+              <HardDriveDownload size={18} /> Library Vault Backup &amp; Restore
+            </h2>
+            <p>Export or restore all favorites, listening history, playlists, followed artists, stats, and audio preferences in one file.</p>
+          </div>
+        </div>
+        <div className="update-settings-card vault-backup-card">
+          <div className="update-settings-copy">
+            <strong>Complete Rewind Vault (.json)</strong>
+            <span>Portable backup of your entire Rewind library and EQ/taste configuration across devices.</span>
+          </div>
+          <div className="vault-backup-actions">
+            <button type="button" className="primary-button" onClick={onExportFullVault}>
+              <Download size={14} /> Export Vault
+            </button>
+            <button
+              type="button"
+              className="quiet-button"
+              onClick={() => vaultMergeInputRef.current?.click()}
+              title="Merge backup entries into your existing library"
+            >
+              <FileUp size={14} /> Restore (Merge)
+            </button>
+            <button
+              type="button"
+              className="quiet-button"
+              onClick={() => vaultReplaceInputRef.current?.click()}
+              title="Replace your current library with the backup file"
+            >
+              <FileUp size={14} /> Restore (Replace)
+            </button>
+            <input
+              ref={vaultMergeInputRef}
+              type="file"
+              accept="application/json,.json"
+              hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) onImportFullVault(file, "merge");
+                event.target.value = "";
+              }}
+            />
+            <input
+              ref={vaultReplaceInputRef}
+              type="file"
+              accept="application/json,.json"
+              hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) onImportFullVault(file, "replace");
+                event.target.value = "";
+              }}
+            />
+          </div>
+        </div>
+      </section>
+
       {/* 2. PROJECT REPOSITORY SECTION */}
       <section className="settings-section">
         <div className="section-header">
@@ -537,6 +656,27 @@ export function SettingsView({
               <ExternalLink size={14} />
             </a>
           </div>
+        </div>
+
+        <div className="update-settings-card smart-queue-settings-card">
+          <div className="update-settings-copy">
+            <strong>
+              <Sparkles size={14} style={{ display: "inline", verticalAlign: "-2px", marginRight: 6 }} />
+              Dynamic Album-Art Accent &amp; Ambient Glow
+            </strong>
+            <span>
+              Adapts player accent colors and Now Playing lighting from the active track&apos;s album cover artwork while preserving text legibility.
+            </span>
+          </div>
+          <button
+            type="button"
+            className={`settings-toggle ${dynamicColorEnabled ? "active" : ""}`}
+            onClick={() => onSetDynamicColorEnabled(!dynamicColorEnabled)}
+            aria-pressed={dynamicColorEnabled}
+            aria-label="Enable Dynamic Album-Art Accent"
+          >
+            <span />
+          </button>
         </div>
       </section>
 
@@ -648,6 +788,27 @@ export function SettingsView({
               </div>
             </div>
           </div>
+        </div>
+
+        <div className="update-settings-card smart-queue-settings-card">
+          <div className="update-settings-copy">
+            <strong>
+              <Sparkles size={14} style={{ display: "inline", verticalAlign: "-2px", marginRight: 6 }} />
+              Dynamic Album-Art Accent &amp; Ambient Glow
+            </strong>
+            <span>
+              Adapts player accent colors and Now Playing lighting from the active track&apos;s album cover artwork while preserving text legibility.
+            </span>
+          </div>
+          <button
+            type="button"
+            className={`settings-toggle ${dynamicColorEnabled ? "active" : ""}`}
+            onClick={() => onSetDynamicColorEnabled(!dynamicColorEnabled)}
+            aria-pressed={dynamicColorEnabled}
+            aria-label="Enable Dynamic Album-Art Accent"
+          >
+            <span />
+          </button>
         </div>
       </section>
     </div>
