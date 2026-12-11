@@ -7,7 +7,6 @@ import {
   Heart,
   Infinity as InfinityIcon,
   ListMusic,
-  Play,
   Radio,
   ScrollText,
   Users,
@@ -15,7 +14,7 @@ import {
 import { Artwork, getTrackCoverUrl } from "@/components/time/album-object";
 import { clock, type TimeTrack } from "@/lib/time/types";
 import { trackIdentityKey } from "@/components/time/use-time-player";
-import type { Playlist } from "@/lib/time/playlists";
+import { readCachedArtistPortraits } from "@/lib/time/taste-onboarding";
 import type { View } from "@/types/music";
 
 type PlayerStatus = "idle" | "loading" | "playing" | "paused" | "error";
@@ -31,7 +30,6 @@ interface HomeRightRailProps {
   position: number;
   duration: number;
   isSaved: boolean;
-  featuredPlaylist?: Playlist;
   onChooseTrack: (track: TimeTrack, list: TimeTrack[]) => void;
   onSeek: (seconds: number) => void;
   onToggleFavorite: (track: TimeTrack) => void;
@@ -40,7 +38,6 @@ interface HomeRightRailProps {
   onStartRadio: (track: TimeTrack) => void;
   onOpenArtist: (artist: string) => void;
   onNavigate: (view: View) => void;
-  onPlayPlaylist: (playlist: { title: string; tracks: TimeTrack[] }, shuffle?: boolean) => void;
 }
 
 export function HomeRightRail({
@@ -54,7 +51,6 @@ export function HomeRightRail({
   position,
   duration,
   isSaved,
-  featuredPlaylist,
   onChooseTrack,
   onSeek,
   onToggleFavorite,
@@ -63,8 +59,8 @@ export function HomeRightRail({
   onStartRadio,
   onOpenArtist,
   onNavigate,
-  onPlayPlaylist,
 }: HomeRightRailProps) {
+  const cachedPortraits = useMemo(() => readCachedArtistPortraits(), []);
   const artists = useMemo(() => {
     const channelNoise = /^(hybe labels|t-series|sony music|zee music|saregama|tips official|yrf|vevo|youtube artist|various artists|smtown|jyp entertainment|yg entertainment|starship|1thek)$/i;
     const grouped = new Map<string, { name: string; count: number; track: TimeTrack }>();
@@ -234,26 +230,17 @@ export function HomeRightRail({
               title={`Open ${artist.name} Artist Hub`}
             >
               <b>{index + 1}</b>
-              <img src={getTrackCoverUrl(artist.track)} alt="" loading="lazy" />
+              <img
+                src={cachedPortraits[artist.name.toLowerCase()] || getTrackCoverUrl(artist.track)}
+                alt=""
+                loading="lazy"
+              />
               <span><strong>{artist.name}</strong><small>{artist.count} track{artist.count === 1 ? "" : "s"} in library</small></span>
             </button>
           ))}
           {!artists.length && <p className="home-rail-empty">Your artists will appear here.</p>}
         </div>
       </section>
-
-      {featuredPlaylist && (
-        <button
-          type="button"
-          className="home-rail-promo"
-          onClick={() => onPlayPlaylist(featuredPlaylist, false)}
-        >
-          <img src={featuredPlaylist.cover} alt="" loading="lazy" />
-          <span className="home-rail-promo-overlay" />
-          <span className="home-rail-promo-copy"><em>Good music</em><strong>better days</strong></span>
-          <span className="home-rail-promo-play"><Play size={16} fill="currentColor" /></span>
-        </button>
-      )}
     </aside>
   );
 }

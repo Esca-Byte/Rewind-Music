@@ -1,5 +1,9 @@
 import type { TimeTrack } from "./types";
-import { fetchGenreRadioTracks, isTauriEnvironment } from "@/lib/tauri-audio";
+import {
+  fetchGenreRadioTracks,
+  isTauriEnvironment,
+  searchOnboardingArtists,
+} from "@/lib/tauri-audio";
 import {
   isCleanRadioCandidate,
   normalizeToken,
@@ -30,6 +34,85 @@ export interface TasteProfile {
 
 export const TASTE_PROFILE_STORAGE_KEY = "rewind-taste-profile-v1";
 export const TASTE_TRACKS_CACHE_KEY = "rewind-taste-tracks-v1";
+export const ARTIST_PORTRAITS_CACHE_KEY = "rewind-artist-portraits-v1";
+
+export function readCachedArtistPortraits(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(ARTIST_PORTRAITS_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "string" && /^https?:\/\//i.test(v)) {
+        clean[k.toLowerCase()] = v;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function writeCachedArtistPortraits(map: Record<string, string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    const entries = Object.entries(map)
+      .filter(([, v]) => typeof v === "string" && /^https?:\/\//i.test(v))
+      .slice(-160);
+    window.localStorage.setItem(ARTIST_PORTRAITS_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    /* optional */
+  }
+}
+
+/**
+ * Hydrates real artist portraits via Deezer search in small concurrent waves and caches them locally.
+ */
+export async function hydrateArtistPortraits(
+  artistNames: readonly string[],
+  onBatchResolved: (updates: Record<string, string>) => void,
+  isCancelled: () => boolean = () => false
+): Promise<void> {
+  if (!isTauriEnvironment()) return;
+  const cached = readCachedArtistPortraits();
+  const missing = artistNames.filter((name) => !cached[name.trim().toLowerCase()]);
+  if (!missing.length) return;
+
+  const workingCache = { ...cached };
+  const batchSize = 4;
+
+  for (let i = 0; i < missing.length; i += batchSize) {
+    if (isCancelled()) return;
+    const chunk = missing.slice(i, i + batchSize);
+    const updates: Record<string, string> = {};
+
+    await Promise.all(
+      chunk.map(async (name) => {
+        try {
+          const results = await searchOnboardingArtists(name);
+          if (isCancelled() || !results.length) return;
+          const lower = name.trim().toLowerCase();
+          const exact =
+            results.find((r) => r.name.trim().toLowerCase() === lower && r.artworkUrl) ||
+            results.find((r) => Boolean(r.artworkUrl));
+          if (exact?.artworkUrl) {
+            updates[lower] = exact.artworkUrl;
+            workingCache[lower] = exact.artworkUrl;
+          }
+        } catch {
+          /* ignore single artist lookup failures */
+        }
+      })
+    );
+
+    if (isCancelled()) return;
+    if (Object.keys(updates).length > 0) {
+      writeCachedArtistPortraits(workingCache);
+      onBatchResolved(updates);
+    }
+  }
+}
 
 export const ONBOARDING_GENRES: readonly OnboardingGenreOption[] = [
   { id: "bollywood_hits", title: "Bollywood Hits", subtitle: "Hindi Film & Romance", queryKeyword: "Bollywood Hot Hits Hindi" },

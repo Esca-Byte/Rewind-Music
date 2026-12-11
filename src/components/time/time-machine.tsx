@@ -2039,6 +2039,17 @@ export function TimeMachine() {
     } as React.CSSProperties;
   }, [dynamicAccent, dynamicColorEnabled]);
 
+  const artistFallbackCovers = useMemo<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    for (const track of allTracks) {
+      const clean = track.artist.replace(/\s*-\s*Topic$/i, "").split(/[,&/]|\b(?:feat|ft)\b/i)[0]?.trim().toLowerCase();
+      if (!clean || map[clean]) continue;
+      const url = getTrackCoverUrl(track);
+      if (url) map[clean] = url;
+    }
+    return map;
+  }, [allTracks]);
+
   return (
     <div
       className={`rewind-app theme-${theme} ${
@@ -2508,7 +2519,6 @@ export function TimeMachine() {
             position={player.position}
             duration={player.duration}
             isSaved={isSaved(player.track)}
-            featuredPlaylist={curatedPlaylists[0]}
             onChooseTrack={player.choose}
             onSeek={(pos) => void player.seek(pos)}
             onToggleFavorite={favorite}
@@ -2520,7 +2530,6 @@ export function TimeMachine() {
             }}
             onOpenArtist={openArtist}
             onNavigate={navigate}
-            onPlayPlaylist={playPlaylist}
           />
         )}
         </div>
@@ -2739,12 +2748,15 @@ export function TimeMachine() {
         }}
       />
 
-      {/* FIRST-TIME TASTE ONBOARDING (Genres -> Artists -> Personalized Mix) */}
+      {/* ONBOARDING (Theme -> Genres -> Artists with portraits) */}
       <TasteOnboardingDialog
         open={onboardingOpen}
         isEditMode={onboardingEditMode}
+        currentTheme={theme}
+        onSelectTheme={handleSelectTheme}
         initialGenres={tasteProfile.genres}
         initialArtists={tasteProfile.artists}
+        artistFallbackCovers={artistFallbackCovers}
         onComplete={handleCompleteOnboarding}
         onSkipOrClose={handleSkipOrCloseOnboarding}
       />
